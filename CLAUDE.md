@@ -57,7 +57,7 @@ Python 3.13 (backend), TypeScript 5.x (frontend): Follow standard conventions
 
 ## Supabase
 
-- Remote Supabase only — no local Supabase. Connect via `supabase link --project-ref <ref>`, push migrations with `supabase db push`
+- Remote Supabase only — no local Supabase. Connect via `supabase link --project-ref <ref>`, push migrations with `supabase db push --remote` (CLI 3.x+ targets a local stack by default and will spin one up in Docker without `--remote`)
 - Migrations: `supabase/migrations/`; config: `supabase/config.toml`
 
 ### CRITICAL: API Key Migration (2026-03)
