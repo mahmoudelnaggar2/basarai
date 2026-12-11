@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Check, Eye, EyeOff, ImagePlus, KeyRound, Palette } from 'lucide-react'
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors'
-import { useSignIn } from '@clerk/nextjs'
+import { useSignIn } from '@clerk/nextjs/legacy'
 import { AuthShell } from '@/components/auth/auth-shell'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -39,6 +39,10 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [checkingInbox, setCheckingInbox] = useState(false)
+  // Set when Clerk wants an emailed code after the password (Client Trust on a
+  // new device, or an email-code second factor).
+  const [codeStep, setCodeStep] = useState(false)
+  const [code, setCode] = useState('')
   const cancelFlowRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
@@ -65,7 +69,67 @@ export default function LoginPage() {
         router.refresh()
         return
       }
+      if (result.status === 'needs_client_trust' || result.status === 'needs_second_factor') {
+        if (await sendSecondFactorCode()) {
+          setCode('')
+          setCodeStep(true)
+        }
+        return
+      }
       setError('Unable to complete sign-in. Please try again.')
+    } catch (err) {
+      setError(clerkMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Emails a one-time code for the second step. Returns false (with an error
+  // shown) when the account offers no email-code second factor.
+  async function sendSecondFactorCode(): Promise<boolean> {
+    if (!signIn) return false
+    const emailCodeFactor = signIn.supportedSecondFactors?.find(
+      (factor): factor is Extract<typeof factor, { strategy: 'email_code' }> =>
+        factor.strategy === 'email_code',
+    )
+    if (!emailCodeFactor) {
+      setError('This sign-in needs a verification method this app does not support yet.')
+      return false
+    }
+    await signIn.prepareSecondFactor({
+      strategy: 'email_code',
+      emailAddressId: emailCodeFactor.emailAddressId,
+    })
+    return true
+  }
+
+  async function handleCode(e: React.FormEvent) {
+    e.preventDefault()
+    setError(null)
+    if (!isLoaded || !signIn || !setActive) return
+    setLoading(true)
+
+    try {
+      const result = await signIn.attemptSecondFactor({ strategy: 'email_code', code: code.trim() })
+      if (result.status === 'complete' && result.createdSessionId) {
+        await setActive({ session: result.createdSessionId })
+        router.push('/brands')
+        router.refresh()
+        return
+      }
+      setError('Unable to complete sign-in. Please try again.')
+    } catch (err) {
+      setError(clerkMessage(err))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handleResendCode() {
+    setError(null)
+    setLoading(true)
+    try {
+      await sendSecondFactorCode()
     } catch (err) {
       setError(clerkMessage(err))
     } finally {
@@ -156,6 +220,62 @@ export default function LoginPage() {
               it in this browser to continue.
             </CardDescription>
           </CardHeader>
+        </Card>
+      ) : codeStep ? (
+        <Card className="shadow-sm">
+          <CardHeader>
+            <CardTitle className="text-[22px] font-semibold tracking-tight">Verify it&apos;s you</CardTitle>
+            <CardDescription>
+              You&apos;re signing in from a new device. We sent a verification code to{' '}
+              <strong className="text-foreground">{email}</strong>.
+            </CardDescription>
+          </CardHeader>
+          <form onSubmit={handleCode}>
+            <CardContent className="space-y-4">
+              {error && (
+                <div className="rounded-md bg-[color-mix(in_srgb,hsl(var(--destructive))_8%,white)] p-3 text-[13px] text-destructive">
+                  {error}
+                </div>
+              )}
+              <div className="space-y-2">
+                <Label htmlFor="code">Verification code</Label>
+                <Input
+                  id="code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  required
+                  autoFocus
+                />
+              </div>
+            </CardContent>
+            <CardFooter className="flex flex-col gap-4">
+              <Button type="submit" size="lg" className="w-full" disabled={loading || !code.trim()}>
+                {loading ? 'Verifying…' : 'Verify and log in'}
+              </Button>
+              <div className="flex w-full justify-between text-[12px] text-muted-foreground">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCodeStep(false)
+                    setError(null)
+                  }}
+                  className="underline underline-offset-[2px] hover:text-foreground"
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResendCode}
+                  disabled={loading}
+                  className="underline underline-offset-[2px] hover:text-foreground disabled:opacity-50"
+                >
+                  Resend code
+                </button>
+              </div>
+            </CardFooter>
+          </form>
         </Card>
       ) : (
         <Card className="shadow-sm">
