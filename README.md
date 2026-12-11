@@ -70,8 +70,10 @@ Install the [Supabase CLI](https://supabase.com/docs/guides/cli/getting-started)
 ```bash
 supabase login
 supabase link --project-ref <your-project-ref>
-supabase db push
+supabase db push --remote
 ```
+
+> **Why `--remote`?** Supabase CLI 3.x+ pushes to a local Docker database by default. Without `--remote` it starts a local stack instead of updating your cloud project.
 
 > **Where is my project ref?** It's in your Supabase Dashboard URL: `supabase.com/dashboard/project/<project-ref>`
 
