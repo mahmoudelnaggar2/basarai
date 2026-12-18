@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ArrowLeft, Check, ImagePlus, KeyRound, Palette } from 'lucide-react'
+import { useClerk } from '@clerk/nextjs'
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors'
 import { useSignUp } from '@clerk/nextjs/legacy'
 import { AuthShell } from '@/components/auth/auth-shell'
@@ -18,8 +19,14 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  activateSession,
+  resumeExistingSession,
+  SessionActivationError,
+} from '@/lib/activate-session'
 
 function clerkMessage(err: unknown): string {
+  if (err instanceof SessionActivationError) return err.message
   if (isClerkAPIResponseError(err) && err.errors[0]?.longMessage) {
     return err.errors[0].longMessage
   }
@@ -28,7 +35,8 @@ function clerkMessage(err: unknown): string {
 
 export default function SignUpPage() {
   const router = useRouter()
-  const { isLoaded, signUp, setActive } = useSignUp()
+  const clerk = useClerk()
+  const { isLoaded, signUp } = useSignUp()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -42,10 +50,16 @@ export default function SignUpPage() {
     }
   }, [])
 
+  // No router.refresh() here: Clerk already refreshes after activating a session,
+  // and a second refresh of this page can cancel the navigation.
+  function openStudio() {
+    router.push('/brands')
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
-    if (!isLoaded || !signUp || !setActive) return
+    if (!isLoaded || !signUp) return
     setLoading(true)
     cancelFlowRef.current?.()
 
@@ -70,14 +84,22 @@ export default function SignUpPage() {
         attempt.status === 'complete' &&
         attempt.createdSessionId
       ) {
-        await setActive({ session: attempt.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await activateSession(clerk, attempt.createdSessionId)
+        openStudio()
       }
     } catch (err) {
       setSuccess(false)
-      setError(clerkMessage(err))
-      setLoading(false)
+      try {
+        if (await resumeExistingSession(clerk, err, email)) {
+          openStudio()
+          return
+        }
+        setError(clerkMessage(err))
+      } catch (resumeErr) {
+        setError(clerkMessage(resumeErr))
+      } finally {
+        setLoading(false)
+      }
     }
   }
 
