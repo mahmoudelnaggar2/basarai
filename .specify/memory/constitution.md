@@ -1,28 +1,16 @@
 <!--
 SYNC IMPACT REPORT
 ==================
-Version change: 0.0.0 → 1.0.0
-Bump rationale: MAJOR - Initial constitution adoption for new project
+Version change: 1.0.0 → 1.1.0
+Bump rationale: MINOR - Tech stack table updated to changes already made
 
-Modified principles: N/A (initial version)
-Added sections:
-  - Principle I: Product Truth
-  - Principle II: Non-Negotiables
-  - Principle III: Tech Constraints
-  - Principle IV: Data Rules
-  - Principle V: UX Rules
-  - Principle VI: Security Rules
-  - Principle VII: Definition of Done
-  - Governance section
-
-Removed sections: N/A (initial version)
+Modified principles:
+  - Principle III: Tech Constraints - Next.js 14 → 15; auth moved from Supabase to Clerk
+Added sections: None
+Removed sections: None
 
 Templates status:
-  - .specify/templates/plan-template.md ✅ No updates needed - generic Constitution Check section will inherit
-  - .specify/templates/spec-template.md ✅ No updates needed - requirements align with constitution
-  - .specify/templates/tasks-template.md ✅ No updates needed - task structure supports RLS tests & hard delete verification
-  - .specify/templates/checklist-template.md ✅ No updates needed - generic template
-  - .specify/templates/agent-file-template.md ✅ No updates needed - generic template
+  - .specify/templates/*.md ✅ Reviewed - no stack versions or auth provider named
 
 Deferred TODOs: None
 -->
@@ -56,9 +44,10 @@ The technology stack is fixed for MVP:
 
 | Layer | Technology |
 |-------|------------|
-| Frontend | Next.js 14 monolith |
+| Frontend | Next.js 15 monolith |
 | Backend | FastAPI |
-| Auth, DB, Vault, Storage | Supabase |
+| Auth | Clerk |
+| DB, Vault, Storage | Supabase |
 | Hosting | Bunny Magic Containers |
 | Providers | OpenAI, Gemini |
 | Capability | Image generation only |
@@ -123,4 +112,4 @@ A feature is complete only when ALL of the following are verified:
 - Plan documents MUST include a Constitution Check section
 - Definition of Done checklist MUST be completed before feature merge
 
-**Version**: 1.0.0 | **Ratified**: 2025-01-28 | **Last Amended**: 2025-01-28
+**Version**: 1.1.0 | **Ratified**: 2025-01-28 | **Last Amended**: 2026-12-19

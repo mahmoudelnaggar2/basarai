@@ -1,5 +1,7 @@
 # Basar AI - Implementation Plan
 
+> **Historical.** This is the original plan. Parts are out of date: auth is now Clerk and the frontend runs Next.js 15. See `AGENTS.md` for the current stack.
+
 **Version**: 1.5.0
 **Date**: 2026-02-08
 **Status**: Approved

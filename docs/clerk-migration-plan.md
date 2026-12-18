@@ -1,5 +1,7 @@
 # Clerk Migration Plan — Supabase Auth → Clerk
 
+> **Historical.** This migration is finished. See `AGENTS.md` for how auth works now.
+
 **Scope:** replace Supabase Auth with Clerk. Keep email + password, add magic link (Clerk "email verification link").
 **Out of scope:** brands, kits, provider keys, generations — their tables, routers, and UI do not change. Supabase stays as the database, storage, and vault.
 **Data migration:** none. No real users exist; the `auth.users` table is abandoned, not migrated.
