@@ -5,7 +5,7 @@ This guide covers building, running, and deploying the Basar AI container image.
 ## Overview
 
 The application is packaged as a single Docker container containing:
-- **Frontend**: Next.js 14 (App Router) with standalone output
+- **Frontend**: Next.js 15 (App Router) with standalone output
 - **Backend**: FastAPI on Python 3.13
 - **Target Platform**: Bunny Magic container hosting
 

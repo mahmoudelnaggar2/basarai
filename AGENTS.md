@@ -1,22 +1,14 @@
 # basarai Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-02-08
+Auto-generated from all feature plans. Last updated: 2026-12-19
 
 ## Active Technologies
-- Dockerfile, Bash (entrypoint); modifies Python 3.13 backend + TypeScript/Next.js 14 frontend configs + Docker (multi-stage build), tini (PID 1 init), Node.js 20, Python 3.13, uvicorn (002-dockerization)
-- N/A (no database changes) (002-dockerization)
-- Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Pydantic 2.x, Pillow 10+ (new — for logo resize), supabase-py 2.3+, Next.js 14 (App Router), @supabase/ssr, shadcn/ui, Tailwind CSS, zod, react-hook-form (003-brand-crud)
-- Supabase (PostgreSQL) for data, Supabase Storage (`brand-assets` bucket) for logos (003-brand-crud)
-- Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Pydantic 2.x, supabase-py 2.3+, httpx (async HTTP for provider validation), Next.js 14 (App Router), @supabase/ssr, shadcn/ui, Tailwind CSS, zod, react-hook-form (004-provider-keys)
-- Supabase PostgreSQL (`provider_keys` table, already migrated), Supabase Vault (encrypted key storage via RPC wrappers) (004-provider-keys)
-- Python 3.13 (backend), TypeScript 5.x / Next.js 14 (frontend) + FastAPI + Pydantic 2.x (backend); shadcn/ui, Tailwind CSS, react-hook-form (not used for wizard), Lucide React, zod (frontend) (005-brand-kit)
-- Supabase PostgreSQL — `brand_kits` table (already migrated) (005-brand-kit)
-- Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, httpx (async HTTP), Pillow 10+ (post-process + watermark), **`google-genai` (NEW — official Google Gen AI SDK for Gemini image calls)**, `supabase-py` (Storage + DB + Vault RPC); shadcn/ui, Tailwind, react-hook-form, zod, lucide-react (frontend) (006-generation)
-- Supabase PostgreSQL — `generations` table (already migrated); Supabase Storage `brand-assets` bucket (public) — PNGs stored at `brands/{brandId}/generations/{generationId}.png`; Supabase Vault (read-only in this feature) — provider API keys resolved by `vault_secret_id` (006-generation)
-- Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, `supabase-py` (service client over PostgREST, incl. views); Next.js 14, `@supabase/ssr`, shadcn/ui conventions, Tailwind CSS, lucide-reac (009-admin-dashboard)
-- Existing Supabase PostgreSQL. Adds two **read-only views** (`admin_stats`, `admin_brand_overview`) over existing `profiles`, `brands`, `brand_kits`, `provider_keys`, `generations`. No table/column changes. (009-admin-dashboard)
-
-- Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Next.js 14 (App Router), @supabase/ssr, @supabase/supabase-js, PyJWT, supabase-py, shadcn/ui, Tailwind CSS (001-foundation)
+- **Backend**: Python 3.13, FastAPI, Pydantic 2, supabase-py (service client), httpx, Pillow (logo resize, post-processing, watermark), `google-genai` (Gemini images), PyJWT (Clerk tokens)
+- **Frontend**: TypeScript 5, Next.js 15 (App Router), React 19, `@clerk/nextjs` 7 (login and signup use the `@clerk/nextjs/legacy` hooks), shadcn/ui conventions, Tailwind CSS 3, lucide-react
+- **Data**: Supabase PostgreSQL, with read-only views `admin_stats` and `admin_brand_overview`
+- **Storage**: public `brand-assets` bucket for logos and generated images (`brands/{brandId}/generations/{generationId}.png`)
+- **Provider keys**: Supabase Vault, referenced by `vault_secret_id`
+- **Container**: multi-stage Docker build, tini, Node.js 20, Python 3.13, uvicorn
 
 ## Project Structure
 
@@ -41,10 +33,9 @@ cd frontend && npm run dev
 Python 3.13 (backend), TypeScript 5.x (frontend): Follow standard conventions
 
 ## Recent Changes
-- 009-admin-dashboard: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, `supabase-py` (service client over PostgREST, incl. views); Next.js 14, `@supabase/ssr`, shadcn/ui conventions, Tailwind CSS, lucide-reac
-- 006-generation: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, httpx (async HTTP), Pillow 10+ (post-process + watermark), **`google-genai` (NEW — official Google Gen AI SDK for Gemini image calls)**, `supabase-py` (Storage + DB + Vault RPC); shadcn/ui, Tailwind, react-hook-form, zod, lucide-react (frontend)
-- 005-brand-kit: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 (frontend) + FastAPI + Pydantic 2.x (backend); shadcn/ui, Tailwind CSS, react-hook-form (not used for wizard), Lucide React, zod (frontend)
-- 004-provider-keys: Added Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Pydantic 2.x, supabase-py 2.3+, httpx (async HTTP for provider validation), Next.js 14 (App Router), @supabase/ssr, shadcn/ui, Tailwind CSS, zod, react-hook-form
+- 012-clerk-core3: Next.js 15, React 19 and Clerk Core 3
+- 011-clerk-auth: Clerk replaced Supabase Auth
+- 009-admin-dashboard: admin dashboard on two read-only views
 
 
 <!-- MANUAL ADDITIONS START -->
