@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Check, Eye, EyeOff, ImagePlus, KeyRound, Palette } from 'lucide-react'
+import { useClerk } from '@clerk/nextjs'
 import { isClerkAPIResponseError } from '@clerk/nextjs/errors'
 import { useSignIn } from '@clerk/nextjs/legacy'
 import { AuthShell } from '@/components/auth/auth-shell'
@@ -19,10 +20,16 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import {
+  activateSession,
+  resumeExistingSession,
+  SessionActivationError,
+} from '@/lib/activate-session'
 
 type LoginMethod = 'password' | 'link'
 
 function clerkMessage(err: unknown): string {
+  if (err instanceof SessionActivationError) return err.message
   if (isClerkAPIResponseError(err) && err.errors[0]?.longMessage) {
     return err.errors[0].longMessage
   }
@@ -31,7 +38,8 @@ function clerkMessage(err: unknown): string {
 
 export default function LoginPage() {
   const router = useRouter()
-  const { isLoaded, signIn, setActive } = useSignIn()
+  const clerk = useClerk()
+  const { isLoaded, signIn } = useSignIn()
   const [method, setMethod] = useState<LoginMethod>('password')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -51,10 +59,30 @@ export default function LoginPage() {
     }
   }, [])
 
+  // No router.refresh() here: Clerk already refreshes after activating a session,
+  // and a second refresh of this page can cancel the navigation.
+  function openStudio() {
+    router.push('/brands')
+  }
+
+  // A session left over from an interrupted sign-in blocks new attempts, so
+  // open it instead of reporting "already signed in".
+  async function recoverOrReport(err: unknown) {
+    try {
+      if (await resumeExistingSession(clerk, err, email)) {
+        openStudio()
+        return
+      }
+      setError(clerkMessage(err))
+    } catch (resumeErr) {
+      setError(clerkMessage(resumeErr))
+    }
+  }
+
   async function handlePassword(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
-    if (!isLoaded || !signIn || !setActive) return
+    if (!isLoaded || !signIn) return
     setLoading(true)
 
     try {
@@ -64,9 +92,8 @@ export default function LoginPage() {
         strategy: 'password',
       })
       if (result.status === 'complete' && result.createdSessionId) {
-        await setActive({ session: result.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await activateSession(clerk, result.createdSessionId)
+        openStudio()
         return
       }
       if (result.status === 'needs_client_trust' || result.status === 'needs_second_factor') {
@@ -78,7 +105,7 @@ export default function LoginPage() {
       }
       setError('Unable to complete sign-in. Please try again.')
     } catch (err) {
-      setError(clerkMessage(err))
+      await recoverOrReport(err)
     } finally {
       setLoading(false)
     }
@@ -106,15 +133,14 @@ export default function LoginPage() {
   async function handleCode(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
-    if (!isLoaded || !signIn || !setActive) return
+    if (!isLoaded || !signIn) return
     setLoading(true)
 
     try {
       const result = await signIn.attemptSecondFactor({ strategy: 'email_code', code: code.trim() })
       if (result.status === 'complete' && result.createdSessionId) {
-        await setActive({ session: result.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await activateSession(clerk, result.createdSessionId)
+        openStudio()
         return
       }
       setError('Unable to complete sign-in. Please try again.')
@@ -140,7 +166,7 @@ export default function LoginPage() {
   async function handleMagicLink(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
-    if (!isLoaded || !signIn || !setActive) return
+    if (!isLoaded || !signIn) return
     setLoading(true)
     cancelFlowRef.current?.()
 
@@ -172,9 +198,8 @@ export default function LoginPage() {
         attempt.status === 'complete' &&
         attempt.createdSessionId
       ) {
-        await setActive({ session: attempt.createdSessionId })
-        router.push('/brands')
-        router.refresh()
+        await activateSession(clerk, attempt.createdSessionId)
+        openStudio()
         return
       }
 
@@ -188,7 +213,7 @@ export default function LoginPage() {
       setError('Unable to complete sign-in. Please try again.')
     } catch (err) {
       setCheckingInbox(false)
-      setError(clerkMessage(err))
+      await recoverOrReport(err)
     } finally {
       setLoading(false)
     }
