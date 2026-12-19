@@ -1,20 +1,10 @@
 # basarai Development Guidelines
 
-## Active Technologies
-- **Backend**: Python 3.13, FastAPI, Pydantic 2, supabase-py (service client), httpx, Pillow (logo resize, post-processing, watermark), `google-genai` (Gemini images), PyJWT (Clerk tokens)
-- **Frontend**: TypeScript 5, Next.js 15 (App Router), React 19, `@clerk/nextjs` 7 (login and signup use the `@clerk/nextjs/legacy` hooks), shadcn/ui conventions, Tailwind CSS 3, lucide-react
 - **Data**: Supabase PostgreSQL, with read-only views `admin_stats` and `admin_brand_overview`
 - **Storage**: public `brand-assets` bucket for logos and generated images (`brands/{brandId}/generations/{generationId}.png`)
 - **Provider keys**: Supabase Vault, referenced by `vault_secret_id`
 - **Container**: multi-stage Docker build, tini, Node.js 20, Python 3.13, uvicorn
 
-## Project Structure
-
-```text
-backend/
-frontend/
-supabase/
-```
 
 ## Commands
 
@@ -26,9 +16,6 @@ cd backend && pytest && ruff check .
 cd frontend && npm run dev
 ```
 
-## Code Style
-
-Python 3.13 (backend), TypeScript 5.x (frontend): Follow standard conventions
 
 ## Recent Changes
 - 012-clerk-core3: Next.js 15, React 19 and Clerk Core 3
@@ -53,15 +40,7 @@ These hold for every feature. Ask before breaking one.
 
 A feature is done when it works with OpenAI and Gemini, works with no brand kit and with a complete one, has its access rules tested or the checks documented, and any deletion is confirmed to remove both rows and files.
 
-## Workflow
 
-- `specs/` holds the specs of past features, kept for reference. Do not add new ones
-- Feature branches follow `NNN-feature-name` convention (e.g., `002-dockerization`)
-
-## Supabase
-
-- Remote Supabase only — no local Supabase. Connect via `supabase link --project-ref <ref>`, push migrations with `supabase db push --remote` (CLI 3.x+ targets a local stack by default and will spin one up in Docker without `--remote`)
-- Migrations: `supabase/migrations/`; config: `supabase/config.toml`
 
 ### CRITICAL: API Key Migration (2026-03)
 
@@ -73,19 +52,6 @@ Supabase deprecated legacy key names. This project uses the NEW naming:
 - Docs: https://supabase.com/docs/guides/api/api-keys | https://clerk.com/docs/backend-requests/handling/manual-jwt
 - `get_user_client()` was deleted (dead code) — only `get_service_client()` exists
 
-## Deployment
-
-- Target platform: Bunny Magic (container hosting)
-- Single-container strategy: both frontend (Next.js) and backend (FastAPI) in one image
-- HTTPS termination handled by platform; container serves HTTP only
-- Docker commands: `make up` (build+run), `make logs`, `make down`, `make health`
-- Build args (baked into JS): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`
-- Runtime env (via `--env-file backend/.env`): `SUPABASE_URL`, `SUPABASE_SECRET_KEY`, `CLERK_SECRET_KEY`, `CLERK_ISSUER`, `CLERK_AUTHORIZED_PARTIES`
-
-## Code Review
-
-- CodeRabbit is configured for PR reviews — expect automated review comments on PRs
-- Address CodeRabbit feedback in dedicated fix commits (e.g., `fix: address CodeRabbit review feedback`)
 
 ## Agent skills
 
