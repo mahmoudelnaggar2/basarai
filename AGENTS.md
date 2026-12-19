@@ -1,7 +1,5 @@
 # basarai Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-12-19
-
 ## Active Technologies
 - **Backend**: Python 3.13, FastAPI, Pydantic 2, supabase-py (service client), httpx, Pillow (logo resize, post-processing, watermark), `google-genai` (Gemini images), PyJWT (Clerk tokens)
 - **Frontend**: TypeScript 5, Next.js 15 (App Router), React 19, `@clerk/nextjs` 7 (login and signup use the `@clerk/nextjs/legacy` hooks), shadcn/ui conventions, Tailwind CSS 3, lucide-react
@@ -37,15 +35,28 @@ Python 3.13 (backend), TypeScript 5.x (frontend): Follow standard conventions
 - 011-clerk-auth: Clerk replaced Supabase Auth
 - 009-admin-dashboard: admin dashboard on two read-only views
 
+## Project rules
 
-<!-- MANUAL ADDITIONS START -->
+These hold for every feature. Ask before breaking one.
+
+- **Scope**: Basar only generates images. Users bring their own provider keys; there is no billing
+- **Ownership**: each brand has one owner and no sharing. Every generation, brand kit and provider key belongs to exactly one brand
+- **Access checks**: verify brand ownership on the server for every read and write; never trust a brand ID from the client. Keep RLS enabled on all tables
+- **Hard delete**: deleting a brand or generation removes its database rows and its stored files. No soft delete
+- **Provider keys**: store them in Supabase Vault and reference them by ID only. Never log them or send them to the client
+- **Provider calls**: make them from the server only, through the official OpenAI and Gemini APIs
+- **Logs**: request IDs and safe metadata only. No keys, tokens or personal data
+- **Generations**: always record the prompt, provider, model, preset and image path. Output is PNG
+- **Presets**: the user must choose a platform preset for each generation. No default
+- **Brand kit**: the interview flow is the main way to create one; direct editing is secondary
+- **History**: must be filterable by brand and provider
+
+A feature is done when it works with OpenAI and Gemini, works with no brand kit and with a complete one, has its access rules tested or the checks documented, and any deletion is confirmed to remove both rows and files.
 
 ## Workflow
 
-- Feature specs live in `specs/<feature-id>/` (e.g., `specs/001-foundation/spec.md`)
-- Use speckit slash commands (`/speckit.specify`, `/speckit.plan`, `/speckit.tasks`, `/speckit.implement`) for the full feature lifecycle
+- `specs/` holds the specs of past features, kept for reference. Do not add new ones
 - Feature branches follow `NNN-feature-name` convention (e.g., `002-dockerization`)
-- Always run `/speckit.analyze` after generating tasks to check cross-artifact consistency
 
 ## Supabase
 
@@ -90,4 +101,3 @@ Default vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
-<!-- MANUAL ADDITIONS END -->
