@@ -1,10 +1,7 @@
 import asyncio
-import base64
-from binascii import Error as BinasciiError
-import json
 import logging
-from datetime import datetime, timezone
-from uuid import UUID, uuid4
+from datetime import datetime
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from storage3.exceptions import StorageException
@@ -12,7 +9,6 @@ from storage3.exceptions import StorageException
 from app.config import settings
 from app.core.auth import User, get_current_user
 from app.core.supabase import get_service_client
-from app.core.vault import read_secret
 from app.models.generation import (
     GenerateRequest,
     GenerationDetailResponse,
@@ -20,112 +16,39 @@ from app.models.generation import (
     GenerationHistoryPage,
     GenerationHistoryStatusEnum,
     GenerationResponse,
-    LogoModeEnum,
     ProviderEnum,
 )
-from app.services.error_mapping import classify_provider_error
-from app.services.postprocess import resize_to_preset
-from app.services.presets import (
-    MODEL_FOR_PROVIDER,
-    PLATFORM_PRESETS,
-    PRESET_TO_ASPECT_RATIO,
-    build_download_filename,
+from app.routers.errors import error_response as _error_response
+from app.routers.errors import get_brand_or_404 as _get_brand_or_404
+from app.services.brands import BrandNotFoundError
+from app.services.errors import ServiceError
+from app.services.generation import build_image_url as _build_public_image_url
+from app.services.generation import (
+    GenerationInternalError,
+    GenerationRefusedError,
+    ProviderFailedError,
+    create_generation,
+    prepare_generation,
+    run_generation,
 )
-from app.services.prompt_composer import BrandContext, build_platform_context, compose_full_prompt
-from app.services.providers.base import ProviderError, ProviderResult
-from app.services.providers.gemini_image import gemini_generate
-from app.services.providers.openai_image import openai_generate
-from app.services.watermark import apply_watermark
+from app.services.history import PAGE_SIZE, InvalidCursorError, list_history
+from app.services.presets import build_download_filename
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/brands/{brand_id}", tags=["generations"])
 
 
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={
-            "error": {
-                "code": code,
-                "message": message,
-                "request_id": str(uuid4()),
-            }
-        },
-    )
+_STATUS_FOR_ERROR: dict[type[ServiceError], int] = {
+    BrandNotFoundError: 404,
+    GenerationRefusedError: 400,
+    ProviderFailedError: 502,
+    GenerationInternalError: 500,
+}
 
 
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
-    return result.data
-
-
-def _get_active_key_or_400(brand_id: UUID, provider: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("provider_keys")
-        .select("*")
-        .eq("brand_id", str(brand_id))
-        .eq("provider", provider)
-        .eq("is_active", True)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(
-            400,
-            "NO_ACTIVE_KEY",
-            f"No active {provider} key for this brand. Add or activate a key on the Keys page.",
-        )
-    return result.data
-
-
-def _get_brand_kit_context(brand_id: UUID, brand_name: str) -> BrandContext | None:
-    """Fetch raw brand kit fields for a complete kit, or None."""
-    client = get_service_client()
-    result = (
-        client.table("brand_kits")
-        .select("tagline, tone, audience, colors, avoid_words, status")
-        .eq("brand_id", str(brand_id))
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        return None
-    row = result.data
-    if row.get("status") != "complete":
-        return None
-    return BrandContext(
-        name=brand_name,
-        tagline=row.get("tagline"),
-        tone=row.get("tone"),
-        audience=row.get("audience"),
-        colors=row.get("colors") or [],
-        avoid_words=row.get("avoid_words"),
-    )
-
-
-def _mark_failed(generation_id: UUID, code: str, message: str) -> None:
-    client = get_service_client()
-    now = datetime.now(timezone.utc).isoformat()
-    client.table("generations").update(
-        {
-            "status": "failed",
-            "error_code": code,
-            "error_message": (message or "")[:1000],
-            "completed_at": now,
-        }
-    ).eq("id", str(generation_id)).execute()
+def _to_http_error(error: ServiceError) -> HTTPException:
+    return _error_response(_STATUS_FOR_ERROR[type(error)], error.code, error.message)
 
 
 def _derive_download_filename(image_url: str | None, row: dict, brand_name: str) -> str | None:
@@ -162,52 +85,13 @@ def _build_response(row: dict, brand_name: str) -> GenerationResponse:
     )
 
 
-HISTORY_PAGE_SIZE = 24
-
 PROMPT_EXCERPT_LENGTH = 120
-
-
-def _build_public_image_url(image_path: str | None) -> str | None:
-    if not image_path:
-        return None
-    return (
-        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
-        f"{settings.STORAGE_BUCKET}/{image_path}"
-    )
 
 
 def _build_prompt_excerpt(prompt: str) -> str:
     if len(prompt) <= PROMPT_EXCERPT_LENGTH:
         return prompt
     return prompt[: PROMPT_EXCERPT_LENGTH - 1].rstrip() + "…"
-
-
-def _encode_cursor(created_at: str, row_id: str) -> str:
-    payload = json.dumps({"c": created_at, "i": row_id}, separators=(",", ":"))
-    return base64.urlsafe_b64encode(payload.encode()).decode()
-
-
-def _decode_cursor(cursor: str) -> tuple[str, str]:
-    try:
-        raw = base64.urlsafe_b64decode(cursor.encode()).decode()
-    except (BinasciiError, UnicodeDecodeError):
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    if not isinstance(payload, dict) or "c" not in payload or "i" not in payload:
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    created_at = payload["c"]
-    row_id = payload["i"]
-    if not isinstance(created_at, str) or not isinstance(row_id, str):
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    try:
-        parsed_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        parsed_id = UUID(row_id)
-    except ValueError:
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    return parsed_created_at.isoformat(), str(parsed_id)
 
 
 def _is_already_missing_storage_error(exc: Exception) -> bool:
@@ -220,6 +104,11 @@ def _is_already_missing_storage_error(exc: Exception) -> bool:
         or "not found" in message
         or "does not exist" in message
     )
+
+
+def _origin(row: dict) -> str:
+    # Missing only before the migration that adds it, when all were made on the web.
+    return row.get("origin", "web")
 
 
 def _build_history_item(row: dict) -> GenerationHistoryItem:
@@ -239,6 +128,7 @@ def _build_history_item(row: dict) -> GenerationHistoryItem:
         error_message=error_message,
         created_at=row["created_at"],
         completed_at=row.get("completed_at"),
+        origin=_origin(row),
     )
 
 
@@ -261,6 +151,7 @@ def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailRespon
         error_message=row.get("error_message"),
         created_at=row["created_at"],
         completed_at=row.get("completed_at"),
+        origin=_origin(row),
     )
 
 
@@ -270,210 +161,13 @@ async def generate_image(
     body: GenerateRequest,
     current_user: User = Depends(get_current_user),
 ) -> GenerationResponse:
-    brand = _get_brand_or_404(brand_id, current_user.id)
-    brand_name = brand["name"]
-    brand_has_logo = bool(brand.get("logo_path"))
-
-    if body.logo_mode in (LogoModeEnum.watermark, LogoModeEnum.both) and not brand_has_logo:
-        raise _error_response(
-            400,
-            "LOGO_REQUIRED",
-            "This logo mode requires an uploaded brand logo. Please upload a logo on the Settings page.",
-        )
-
-    preset_w, preset_h, _label = PLATFORM_PRESETS[body.platform_preset.value]
-
-    active_key = _get_active_key_or_400(brand_id, body.provider.value)
-
-    aspect_ratio = PRESET_TO_ASPECT_RATIO[body.platform_preset.value]
-    platform = build_platform_context(
-        preset_id=body.platform_preset.value,
-        width=preset_w,
-        height=preset_h,
-        aspect_ratio=aspect_ratio,
-    )
-    brand_context = _get_brand_kit_context(brand_id, brand_name)
-
-    generation_id = uuid4()
-    resolved_model = MODEL_FOR_PROVIDER[body.provider.value]
-
-    client = get_service_client()
-    client.table("generations").insert(
-        {
-            "id": str(generation_id),
-            "brand_id": str(brand_id),
-            "prompt": body.prompt,
-            "provider": body.provider.value,
-            "model": resolved_model,
-            "platform_preset": body.platform_preset.value,
-            "width": preset_w,
-            "height": preset_h,
-            "logo_mode": body.logo_mode.value,
-            "status": "pending",
-        }
-    ).execute()
-
-    logger.info(
-        "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
-        generation_id, brand_id, body.provider.value,
-        body.platform_preset.value, body.logo_mode.value,
-    )
-
     try:
-        client.table("generations").update({"status": "processing"}).eq(
-            "id", str(generation_id)
-        ).execute()
-
-        full_prompt = compose_full_prompt(
-            user_prompt=body.prompt,
-            brand_context=brand_context,
-            platform=platform,
-            logo_mode=body.logo_mode.value,
-            brand_has_logo=brand_has_logo,
-        )
-
-        api_key = read_secret(active_key["vault_secret_id"])
-
-        try:
-            if body.provider is ProviderEnum.openai:
-                result: ProviderResult = await asyncio.wait_for(
-                    openai_generate(
-                        api_key=api_key,
-                        prompt=full_prompt,
-                        width=preset_w,
-                        height=preset_h,
-                        model=resolved_model,
-                    ),
-                    timeout=120.0,
-                )
-            else:
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        gemini_generate,
-                        api_key=api_key,
-                        prompt=full_prompt,
-                        aspect_ratio=aspect_ratio,
-                        model=resolved_model,
-                    ),
-                    timeout=120.0,
-                )
-        except asyncio.TimeoutError as exc:
-            raise ProviderError(
-                "TIMEOUT",
-                "The request took too long to complete. Please try again.",
-            ) from exc
-        except ProviderError:
-            raise
-        except Exception as exc:
-            code, user_msg = classify_provider_error(exc)
-            raise ProviderError(code, user_msg) from exc
-
-        image_bytes = resize_to_preset(result.image_bytes, preset_w, preset_h)
-
-        if (
-            body.logo_mode in (LogoModeEnum.watermark, LogoModeEnum.both)
-            and brand_has_logo
-        ):
-            logo_bytes = client.storage.from_(settings.STORAGE_BUCKET).download(
-                brand["logo_path"]
-            )
-            image_bytes = apply_watermark(image_bytes, logo_bytes)
-
-        image_path = f"brands/{brand_id}/generations/{generation_id}.png"
-        client.storage.from_(settings.STORAGE_BUCKET).upload(
-            image_path,
-            image_bytes,
-            {"content-type": "image/png", "upsert": "false"},
-        )
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        updated = (
-            client.table("generations")
-            .update(
-                {
-                    "status": "succeeded",
-                    "image_path": image_path,
-                    "provider_request_id": result.request_id,
-                    "completed_at": now_iso,
-                }
-            )
-            .eq("id", str(generation_id))
-            .execute()
-        )
-
-        try:
-            client.table("provider_keys").update({"last_used_at": now_iso}).eq(
-                "id", active_key["id"]
-            ).execute()
-        except Exception:
-            logger.warning(
-                "Failed to update last_used_at for key %s (non-critical)",
-                active_key["id"],
-            )
-
-        row = updated.data[0] if updated.data else None
-        if row is None:
-            try:
-                row = (
-                    client.table("generations")
-                    .select("*")
-                    .eq("id", str(generation_id))
-                    .single()
-                    .execute()
-                    .data
-                )
-            except Exception:
-                logger.warning(
-                    "Failed to re-fetch generation %s after success update",
-                    generation_id,
-                )
-        if row is None:
-            logger.error(
-                "No row data for succeeded generation %s brand_id=%s; constructing minimal row",
-                generation_id, brand_id,
-            )
-            row = {
-                "id": str(generation_id),
-                "prompt": body.prompt,
-                "provider": body.provider.value,
-                "model": resolved_model,
-                "platform_preset": body.platform_preset.value,
-                "width": preset_w,
-                "height": preset_h,
-                "logo_mode": body.logo_mode.value,
-                "status": "succeeded",
-                "image_path": image_path,
-                "error_code": None,
-                "error_message": None,
-                "created_at": now_iso,
-                "completed_at": now_iso,
-            }
-        logger.info(
-            "generate success generation_id=%s brand_id=%s",
-            generation_id, brand_id,
-        )
-        return _build_response(row, brand_name)
-
-    except ProviderError as e:
-        _mark_failed(generation_id, e.code, e.user_message)
-        logger.info(
-            "generate failed code=%s generation_id=%s brand_id=%s",
-            e.code, generation_id, brand_id,
-        )
-        raise _error_response(502, e.code, e.user_message)
-    except Exception:
-        logger.exception(
-            "generate pipeline unexpected error generation_id=%s brand_id=%s",
-            generation_id, brand_id,
-        )
-        _mark_failed(
-            generation_id, "INTERNAL_ERROR", "Internal error"
-        )
-        raise _error_response(
-            500,
-            "INTERNAL_ERROR",
-            "Something went wrong. Please try again.",
-        )
+        prepared = await asyncio.to_thread(prepare_generation, brand_id, current_user.id, body)
+        generation_id = await asyncio.to_thread(create_generation, prepared)
+        row = await run_generation(generation_id, prepared)
+    except ServiceError as exc:
+        raise _to_http_error(exc) from exc
+    return _build_response(row, prepared.brand["name"])
 
 
 _VALID_HISTORY_STATUSES = {s.value for s in GenerationHistoryStatusEnum}
@@ -488,58 +182,32 @@ async def list_generation_history(
     status: str | None = Query(None),
     cursor: str | None = Query(None),
 ) -> GenerationHistoryPage:
-    _get_brand_or_404(brand_id, current_user.id)
+    # Before the filters, so an unknown Brand is always "not found".
+    await asyncio.to_thread(_get_brand_or_404, brand_id, current_user.id)
 
     if provider is not None and provider not in _VALID_HISTORY_PROVIDERS:
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid provider filter: {provider}")
     if status is not None and status not in _VALID_HISTORY_STATUSES:
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid status filter: {status}")
 
-    client = get_service_client()
-    query = (
-        client.table("generations")
-        .select("*")
-        .eq("brand_id", str(brand_id))
-        .in_("status", ["succeeded", "failed"])
-    )
-
-    if provider:
-        query = query.eq("provider", provider)
-    if status:
-        query = query.eq("status", status)
-
-    if cursor:
-        cursor_created_at, cursor_id = _decode_cursor(cursor)
-        query = query.or_(
-            f"created_at.lt.{cursor_created_at},"
-            f"and(created_at.eq.{cursor_created_at},id.lt.{cursor_id})"
+    try:
+        rows, next_cursor = await asyncio.to_thread(
+            list_history,
+            brand_id,
+            current_user.id,
+            ProviderEnum(provider) if provider else None,
+            GenerationHistoryStatusEnum(status) if status else None,
+            cursor,
         )
-
-    query = query.order("created_at", desc=True).order("id", desc=True).limit(HISTORY_PAGE_SIZE + 1)
-
-    result = query.execute()
-    rows = result.data or []
-
-    has_next = len(rows) > HISTORY_PAGE_SIZE
-    if has_next:
-        rows = rows[:HISTORY_PAGE_SIZE]
-
-    items = [_build_history_item(row) for row in rows]
-
-    next_cursor = None
-    if has_next and rows:
-        last = rows[-1]
-        next_cursor = _encode_cursor(last["created_at"], last["id"])
-
-    logger.info(
-        "history list brand_id=%s provider=%s status=%s cursor=%s returned=%d has_next=%s",
-        brand_id, provider, status, bool(cursor), len(items), has_next,
-    )
+    except BrandNotFoundError as exc:
+        raise _to_http_error(exc) from exc
+    except InvalidCursorError as exc:
+        raise _error_response(400, "VALIDATION_ERROR", exc.message) from exc
 
     return GenerationHistoryPage(
-        items=items,
+        items=[_build_history_item(row) for row in rows],
         next_cursor=next_cursor,
-        page_size=HISTORY_PAGE_SIZE,
+        page_size=PAGE_SIZE,
     )
 
 
