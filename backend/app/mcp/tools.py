@@ -16,6 +16,8 @@ from app.mcp.requests import tool_call
 from app.models.brand import BrandListItem, BrandName, BrandResponse
 from app.models.generation import (
     GenerateRequest,
+    GenerationHistoryStatusEnum,
+    GenerationOriginEnum,
     GenerationStatusEnum,
     LogoModeEnum,
     PlatformPresetEnum,
@@ -31,7 +33,7 @@ from app.models.kit import (
     Tagline,
     ToneEnum,
 )
-from app.services import brands, generation, kits
+from app.services import brands, generation, history, kits
 from app.services.errors import ServiceError
 from app.services.kit_summary import missing_answers
 
@@ -118,6 +120,28 @@ class GenerationOutcome(GenerationState):
     failure_reason: str | None
     created_at: datetime
     completed_at: datetime | None
+
+
+class PastGeneration(BaseModel):
+    generation_id: str
+    prompt: str
+    provider: ProviderEnum
+    platform_preset: PlatformPresetEnum
+    width: int
+    height: int
+    logo_mode: LogoModeEnum
+    status: GenerationHistoryStatusEnum
+    image_url: str | None
+    failure_reason: str | None
+    # The default is for rows from before the migration that adds it.
+    origin: GenerationOriginEnum = GenerationOriginEnum.web
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class HistoryPage(BaseModel):
+    generations: list[PastGeneration]
+    next_cursor: str | None
 
 
 def list_brands() -> BrandList:
@@ -343,6 +367,50 @@ def check_generation(
         )
 
 
+def list_history(
+    brand_id: BrandId,
+    provider: Annotated[
+        ProviderEnum | None, Field(description="Only this Provider's. Leave out for both.")
+    ] = None,
+    status: Annotated[
+        GenerationHistoryStatusEnum | None,
+        Field(description="Only the ones that succeeded, or that failed. Leave out for both."),
+    ] = None,
+    cursor: Annotated[
+        str | None,
+        Field(
+            description="next_cursor from the last page, to get the page after it. "
+            "Keep the filters the same. Leave out for the newest."
+        ),
+    ] = None,
+) -> HistoryPage:
+    """Look through a Brand's finished Generations, newest first, 24 at a time.
+
+    They include the User's own from Basar's web app: origin says which were
+    made on the web and which by an Agent. Each one has its prompt, and its
+    image_url or failure_reason. To see an image yourself, use check_generation.
+    Ones still being made aren't listed.
+
+    If next_cursor isn't null there are more, but get them only if you need to.
+    """
+    with tool_call("list_history"):
+        rows, next_cursor = history.list_history(
+            brand_id, current_user_id(), provider, status, cursor
+        )
+        return HistoryPage(
+            generations=[
+                PastGeneration(
+                    **{name: row[name] for name in PastGeneration.model_fields if name in row},
+                    generation_id=row["id"],
+                    image_url=generation.build_image_url(row["image_path"]),
+                    failure_reason=generation.failure_reason(row),
+                )
+                for row in rows
+            ],
+            next_cursor=next_cursor,
+        )
+
+
 def register_tools(server: MCPServer) -> None:
     reads = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     adds = ToolAnnotations(
@@ -372,3 +440,4 @@ def register_tools(server: MCPServer) -> None:
     server.tool(title="Update Brand Kit", annotations=replaces)(update_brand_kit)
     server.tool(title="Start Generation", annotations=asks_a_provider)(start_generation)
     server.tool(title="Check Generation", annotations=reads)(check_generation)
+    server.tool(title="List History", annotations=reads)(list_history)

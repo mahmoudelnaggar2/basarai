@@ -1,6 +1,7 @@
 """An in-memory stand-in for the Supabase client, for tests that go through the app."""
 
 import asyncio
+import re
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -79,6 +80,18 @@ class FakeQuery:
     def lt(self, column, value):
         limit = datetime.fromisoformat(value)
         self._filters.append(lambda row: datetime.fromisoformat(row[column]) < limit)
+        return self
+
+    def or_(self, filters):
+        """Only what history's cursor uses: rows after one row, newest first."""
+        after = re.fullmatch(
+            r"created_at\.lt\.(.+),and\(created_at\.eq\.(.+),id\.lt\.(.+)\)", filters
+        )
+        assert after and after[1] == after[2], filters
+        last = (datetime.fromisoformat(after[1]), after[3])
+        self._filters.append(
+            lambda row: (datetime.fromisoformat(row["created_at"]), row["id"]) < last
+        )
         return self
 
     @property

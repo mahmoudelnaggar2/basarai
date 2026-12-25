@@ -1,7 +1,4 @@
 import asyncio
-import base64
-from binascii import Error as BinasciiError
-import json
 import logging
 from datetime import datetime
 from uuid import UUID
@@ -31,10 +28,10 @@ from app.services.generation import (
     GenerationRefusedError,
     ProviderFailedError,
     create_generation,
-    mark_interrupted,
     prepare_generation,
     run_generation,
 )
+from app.services.history import PAGE_SIZE, InvalidCursorError, list_history
 from app.services.presets import build_download_filename
 
 logger = logging.getLogger(__name__)
@@ -88,8 +85,6 @@ def _build_response(row: dict, brand_name: str) -> GenerationResponse:
     )
 
 
-HISTORY_PAGE_SIZE = 24
-
 PROMPT_EXCERPT_LENGTH = 120
 
 
@@ -97,34 +92,6 @@ def _build_prompt_excerpt(prompt: str) -> str:
     if len(prompt) <= PROMPT_EXCERPT_LENGTH:
         return prompt
     return prompt[: PROMPT_EXCERPT_LENGTH - 1].rstrip() + "…"
-
-
-def _encode_cursor(created_at: str, row_id: str) -> str:
-    payload = json.dumps({"c": created_at, "i": row_id}, separators=(",", ":"))
-    return base64.urlsafe_b64encode(payload.encode()).decode()
-
-
-def _decode_cursor(cursor: str) -> tuple[str, str]:
-    try:
-        raw = base64.urlsafe_b64decode(cursor.encode()).decode()
-    except (BinasciiError, UnicodeDecodeError):
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError:
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    if not isinstance(payload, dict) or "c" not in payload or "i" not in payload:
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    created_at = payload["c"]
-    row_id = payload["i"]
-    if not isinstance(created_at, str) or not isinstance(row_id, str):
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    try:
-        parsed_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        parsed_id = UUID(row_id)
-    except ValueError:
-        raise _error_response(400, "VALIDATION_ERROR", "Invalid cursor")
-    return parsed_created_at.isoformat(), str(parsed_id)
 
 
 def _is_already_missing_storage_error(exc: Exception) -> bool:
@@ -137,6 +104,11 @@ def _is_already_missing_storage_error(exc: Exception) -> bool:
         or "not found" in message
         or "does not exist" in message
     )
+
+
+def _origin(row: dict) -> str:
+    # Missing only before the migration that adds it, when all were made on the web.
+    return row.get("origin", "web")
 
 
 def _build_history_item(row: dict) -> GenerationHistoryItem:
@@ -156,6 +128,7 @@ def _build_history_item(row: dict) -> GenerationHistoryItem:
         error_message=error_message,
         created_at=row["created_at"],
         completed_at=row.get("completed_at"),
+        origin=_origin(row),
     )
 
 
@@ -178,6 +151,7 @@ def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailRespon
         error_message=row.get("error_message"),
         created_at=row["created_at"],
         completed_at=row.get("completed_at"),
+        origin=_origin(row),
     )
 
 
@@ -208,60 +182,32 @@ async def list_generation_history(
     status: str | None = Query(None),
     cursor: str | None = Query(None),
 ) -> GenerationHistoryPage:
-    _get_brand_or_404(brand_id, current_user.id)
+    # Before the filters, so an unknown Brand is always "not found".
+    await asyncio.to_thread(_get_brand_or_404, brand_id, current_user.id)
 
     if provider is not None and provider not in _VALID_HISTORY_PROVIDERS:
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid provider filter: {provider}")
     if status is not None and status not in _VALID_HISTORY_STATUSES:
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid status filter: {status}")
 
-    await asyncio.to_thread(mark_interrupted, "brand_id", brand_id)
-
-    client = get_service_client()
-    query = (
-        client.table("generations")
-        .select("*")
-        .eq("brand_id", str(brand_id))
-        .in_("status", ["succeeded", "failed"])
-    )
-
-    if provider:
-        query = query.eq("provider", provider)
-    if status:
-        query = query.eq("status", status)
-
-    if cursor:
-        cursor_created_at, cursor_id = _decode_cursor(cursor)
-        query = query.or_(
-            f"created_at.lt.{cursor_created_at},"
-            f"and(created_at.eq.{cursor_created_at},id.lt.{cursor_id})"
+    try:
+        rows, next_cursor = await asyncio.to_thread(
+            list_history,
+            brand_id,
+            current_user.id,
+            ProviderEnum(provider) if provider else None,
+            GenerationHistoryStatusEnum(status) if status else None,
+            cursor,
         )
-
-    query = query.order("created_at", desc=True).order("id", desc=True).limit(HISTORY_PAGE_SIZE + 1)
-
-    result = query.execute()
-    rows = result.data or []
-
-    has_next = len(rows) > HISTORY_PAGE_SIZE
-    if has_next:
-        rows = rows[:HISTORY_PAGE_SIZE]
-
-    items = [_build_history_item(row) for row in rows]
-
-    next_cursor = None
-    if has_next and rows:
-        last = rows[-1]
-        next_cursor = _encode_cursor(last["created_at"], last["id"])
-
-    logger.info(
-        "history list brand_id=%s provider=%s status=%s cursor=%s returned=%d has_next=%s",
-        brand_id, provider, status, bool(cursor), len(items), has_next,
-    )
+    except BrandNotFoundError as exc:
+        raise _to_http_error(exc) from exc
+    except InvalidCursorError as exc:
+        raise _error_response(400, "VALIDATION_ERROR", exc.message) from exc
 
     return GenerationHistoryPage(
-        items=items,
+        items=[_build_history_item(row) for row in rows],
         next_cursor=next_cursor,
-        page_size=HISTORY_PAGE_SIZE,
+        page_size=PAGE_SIZE,
     )
 
 

@@ -56,6 +56,7 @@ EXPECTED_TOOLS = [
     "update_brand_kit",
     "start_generation",
     "check_generation",
+    "list_history",
 ]
 
 
@@ -136,6 +137,7 @@ def test_the_exact_list_of_tools(agent):
             },
         ),
         ("check_generation", {"readOnlyHint": True, "openWorldHint": False}),
+        ("list_history", {"readOnlyHint": True, "openWorldHint": False}),
     ],
 )
 def test_tools_say_what_they_can_change(agent, name, expected):
@@ -566,6 +568,7 @@ BRAND_TOOLS = [
         {"prompt": "A red bike", "platform_preset": "instagram_post", "logo_mode": "watermark"},
         id="start_generation",
     ),
+    pytest.param("list_history", {}, id="list_history"),
 ]
 
 

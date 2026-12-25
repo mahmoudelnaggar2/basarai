@@ -102,6 +102,7 @@ class GenerationHistoryItem(BaseModel):
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+    origin: GenerationOriginEnum = GenerationOriginEnum.web
 
 
 class GenerationHistoryPage(BaseModel):
@@ -127,3 +128,4 @@ class GenerationDetailResponse(BaseModel):
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+    origin: GenerationOriginEnum = GenerationOriginEnum.web

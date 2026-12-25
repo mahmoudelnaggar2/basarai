@@ -83,6 +83,9 @@ _NEXT_STEP = {
     "BRAND_NOT_FOUND": "Use list_brands to see the User's Brands.",
     "KIT_BUSY": "Wait a moment, then try again.",
     "GENERATION_NOT_FOUND": "Use the generation_id that start_generation returned.",
+    "INVALID_CURSOR": (
+        "Use next_cursor from the last page, with the same filters, or leave it out to start again."
+    ),
     "PROVIDER_REQUIRED": "Ask the User which one to use, then give it as provider.",
     "DAILY_LIMIT": "Tell the User. They can still generate on Basar's web app.",
     "AGENT_GENERATIONS_OFF": "Tell the User. They can still generate on Basar's web app.",
