@@ -1,9 +1,18 @@
 import logging
+from collections.abc import Callable
+from typing import Annotated
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, status
+from app.config import settings
 from app.core.auth import User, get_current_user, is_admin_email
 from app.core.supabase import get_service_client
-from app.models.profile import ProfileResponse, UpdateProfileRequest
+from app.models.profile import (
+    AgentAccessResponse,
+    ProfileResponse,
+    UpdateAgentAccessRequest,
+    UpdateProfileRequest,
+)
+from app.services.agent_access import is_agent_access_enabled, set_agent_access
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +53,38 @@ async def get_profile(current_user: User = Depends(get_current_user)):
         created_at=result.data["created_at"],
         updated_at=result.data["updated_at"],
     )
+
+
+# Not async, so waiting for the database doesn't hold up other requests.
+@router.get("/me/agent-access", response_model=AgentAccessResponse)
+def get_agent_access(current_user: Annotated[User, Depends(get_current_user)]):
+    """The exact address to give an Agent, and whether the User lets Agents in.
+
+    Clerk tokens only work for this address.
+    """
+    return _agent_access(lambda: is_agent_access_enabled(current_user.id))
+
+
+@router.patch("/me/agent-access", response_model=AgentAccessResponse)
+def update_agent_access(
+    body: UpdateAgentAccessRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+):
+    return _agent_access(lambda: set_agent_access(current_user.id, body.enabled))
+
+
+def _agent_access(read_or_save: Callable[[], bool]) -> AgentAccessResponse:
+    try:
+        enabled = read_or_save()
+    except Exception as exc:
+        # Only the type: messages from the database can hold a User's data.
+        logger.error("Agent access switch failed: %s", type(exc).__name__)
+        raise _error_response(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Agent access can't be read or changed right now. Please try again shortly.",
+        ) from None
+    return AgentAccessResponse(server_url=settings.MCP_SERVER_URL or None, enabled=enabled)
 
 
 @router.patch("/me", response_model=ProfileResponse)
