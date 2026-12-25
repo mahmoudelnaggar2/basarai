@@ -1,0 +1,159 @@
+"""An in-memory stand-in for the Supabase client, for tests that go through the app."""
+
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+from postgrest.exceptions import APIError
+
+# What the database fills in when a row is created without it.
+ROW_DEFAULTS = {
+    "profiles": lambda: {"user_id": str(uuid4())},
+    "brands": lambda: {"id": str(uuid4()), "logo_path": None},
+    "provider_keys": lambda: {"id": str(uuid4())},
+}
+
+# The unique indexes, as (name, the values that must not repeat).
+UNIQUE = {
+    "profiles": [("profiles_clerk_user_id_key", lambda row: row["clerk_user_id"])],
+    "brands": [
+        ("uq_brands_owner_name_ci", lambda row: (row["owner_user_id"], row["name"].lower()))
+    ],
+    "brand_kits": [("brand_kits_pkey", lambda row: row["brand_id"])],
+}
+
+
+class FakeQuery:
+    def __init__(self, database, table):
+        self._database = database
+        self._table = table
+        self._operation = "select"
+        self._payload = None
+        self._conflict = None
+        self._columns = "*"
+        self._filters = []
+        self._order = None
+        self._single = False
+
+    def select(self, columns="*"):
+        self._operation, self._columns = "select", columns
+        return self
+
+    def insert(self, payload):
+        self._operation, self._payload = "insert", payload
+        return self
+
+    def update(self, payload):
+        self._operation, self._payload = "update", payload
+        return self
+
+    def upsert(self, payload, on_conflict, ignore_duplicates=False):
+        self._operation, self._payload = "upsert", payload
+        self._conflict = (on_conflict, ignore_duplicates)
+        return self
+
+    def eq(self, column, value):
+        self._filters.append(lambda row: row.get(column) == value)
+        return self
+
+    def in_(self, column, values):
+        self._filters.append(lambda row: row.get(column) in values)
+        return self
+
+    def order(self, column, desc=False):
+        self._order = (column, desc)
+        return self
+
+    def maybe_single(self):
+        self._single = True
+        return self
+
+    def execute(self):
+        self._database.queries.append((self._operation, self._table))
+        if self._table in self._database.broken_tables:
+            raise RuntimeError(f"internal detail: {self._table} is broken")
+        rows = getattr(self, f"_{self._operation}")(self._database.tables[self._table])
+        rows = deepcopy(rows)
+        if self._single:
+            # The real client answers None, not an empty result.
+            return SimpleNamespace(data=rows[0]) if rows else None
+        return SimpleNamespace(data=rows)
+
+    def _matches(self, rows):
+        return [row for row in rows if all(match(row) for match in self._filters)]
+
+    def _select(self, rows):
+        matches = self._matches(rows)
+        if self._order:
+            column, desc = self._order
+            matches.sort(key=lambda row: row[column], reverse=desc)
+        if self._columns != "*":
+            names = [name.strip() for name in self._columns.split(",")]
+            matches = [{name: row.get(name) for name in names} for row in matches]
+        return matches
+
+    def _insert(self, rows):
+        now = self._database.now()
+        defaults = ROW_DEFAULTS.get(self._table, dict)()
+        row = {**defaults, "created_at": now, "updated_at": now, **self._payload}
+        self._check_unique(rows, row)
+        rows.append(row)
+        return [row]
+
+    def _update(self, rows):
+        matches = self._matches(rows)
+        for row in matches:
+            self._check_unique([other for other in rows if other is not row], {**row, **self._payload})
+        for row in matches:
+            row.update(self._payload, updated_at=self._database.now())
+        return matches
+
+    def _upsert(self, rows):
+        key, ignore_duplicates = self._conflict
+        existing = [row for row in rows if row[key] == self._payload[key]]
+        if not existing:
+            return self._insert(rows)
+        if ignore_duplicates:
+            return []
+        existing[0].update(self._payload, updated_at=self._database.now())
+        return existing
+
+    def _check_unique(self, others, row):
+        for index, values in UNIQUE.get(self._table, []):
+            if any(values(other) == values(row) for other in others):
+                raise APIError(
+                    {
+                        "code": "23505",
+                        "message": f'duplicate key value violates unique constraint "{index}"',
+                        "details": f"Key {values(row)} already exists.",
+                        "hint": None,
+                    }
+                )
+
+
+class FakeSupabase:
+    def __init__(self, **tables):
+        self.tables = tables
+        self.queries = []
+        self.broken_tables = set()
+        self.vault = {}
+        self._now = datetime(2026, 6, 1, tzinfo=UTC)
+
+    def table(self, name):
+        return FakeQuery(self, name)
+
+    def rpc(self, name, params):
+        assert name == "insert_vault_secret"
+        secret_id = str(uuid4())
+        self.vault[secret_id] = params["secret"]
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=secret_id))
+
+    def now(self):
+        """A clock that never repeats, like the database's updated_at trigger."""
+        self._now += timedelta(seconds=1)
+        return self._now.isoformat()
+
+    @property
+    def writes(self):
+        return [query for query in self.queries if query[0] != "select"]
