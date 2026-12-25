@@ -6,7 +6,6 @@ Supabase and the Providers' own APIs are faked.
 
 import asyncio
 import base64
-import functools
 import io
 import json
 import logging
@@ -21,7 +20,6 @@ from uuid import UUID
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from google import genai
 from PIL import Image
 
 from app.config import settings
@@ -29,109 +27,25 @@ from app.core.supabase import get_service_client
 from app.main import app
 from app.models.generation import (
     GenerateRequest,
-    GenerationOriginEnum,
     LogoModeEnum,
     PlatformPresetEnum,
 )
 from app.services import background, generation
 from tests.conftest import NEW_BRAND_ID, OLD_BRAND_ID, OTHER_BRAND_ID, USER_ID
-from tests.mcp_client import OTHER_TOKEN, call_tool, published_tool, tool_error
-from tests.test_generate_endpoint import FakeProviders, png
+from tests.generation_client import (
+    LOGO_PATH,
+    PROMPT,
+    SITE,
+    check,
+    finished,
+    images,
+    provider_key,
+    start,
+    started,
+)
+from tests.mcp_client import OTHER_TOKEN, published_tool, tool_error
 
-PROMPT = "A quiet reading corner"
-SITE = "https://basar.example.com"
-LOGO_PATH = f"brands/{OLD_BRAND_ID}/logo.png"
 MISSING_ID = "cccccccc-0000-0000-0000-00000000dead"
-
-
-class HeldProviders(FakeProviders):
-    """The fake Providers, able to wait until the test lets them answer."""
-
-    def __init__(self, supabase):
-        super().__init__(supabase)
-        self.answer = threading.Event()
-        self.answer.set()
-
-    async def handle_openai(self, request):
-        async with asyncio.timeout(10):
-            while not self.answer.is_set():
-                await asyncio.sleep(0.01)
-        return await super().handle_openai(request)
-
-    def gemini_client(self, **options):
-        assert self.answer.wait(10)
-        return super().gemini_client(**options)
-
-
-def provider_key(provider, brand_id=OLD_BRAND_ID):
-    return {
-        "id": f"key-{provider}-{brand_id}",
-        "brand_id": brand_id,
-        "provider": provider,
-        "is_active": True,
-        "vault_secret_id": f"vault-{provider}",
-        "last_used_at": None,
-    }
-
-
-@pytest.fixture
-def providers(clerk, supabase, monkeypatch):
-    """Both Providers, with an active key for each on the Old Brand."""
-    fake = HeldProviders(supabase)
-
-    async def handle(request):
-        if request.url.host == "api.clerk.com":
-            return clerk.handle(request)
-        return await fake.handle_openai(request)
-
-    monkeypatch.setattr(
-        httpx,
-        "AsyncClient",
-        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
-    )
-    monkeypatch.setattr(genai, "Client", fake.gemini_client)
-    supabase.tables["provider_keys"] = [provider_key("openai"), provider_key("gemini")]
-    supabase.vault = {"vault-openai": "openai-test-secret", "vault-gemini": "gemini-test-secret"}
-    supabase.files[LOGO_PATH] = png((40, 40), (0, 0, 255))
-    yield fake
-    fake.answer.set()
-
-
-def start(client, brand_id=OLD_BRAND_ID, **overrides):
-    arguments = {
-        "brand_id": brand_id,
-        "prompt": PROMPT,
-        "platform_preset": "instagram_story",
-        "provider": "openai",
-        **overrides,
-    }
-    given = {name: value for name, value in arguments.items() if value is not None}
-    return call_tool(client, "start_generation", given)
-
-
-def started(client, **overrides):
-    result = start(client, **overrides)
-    assert not result["isError"], result
-    return result["structuredContent"]["generation_id"]
-
-
-def check(client, generation_id, **options):
-    return call_tool(client, "check_generation", {"generation_id": generation_id}, **options)
-
-
-def finished(client, generation_id):
-    """Check until the Generation is over, as an Agent would."""
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        result = check(client, generation_id)
-        if result["structuredContent"]["status"] in ("succeeded", "failed"):
-            return result
-        time.sleep(0.02)
-    raise AssertionError("The Generation never finished")
-
-
-def images(result):
-    return [block for block in result["content"] if block["type"] == "image"]
 
 
 both_providers = pytest.mark.parametrize(
@@ -508,7 +422,7 @@ def test_an_agent_that_leaves_while_starting_does_not_stop_the_generation(supaba
     supabase.before_write = hold
 
     async def leave_early():
-        request = asyncio.create_task(generation.start_generation(prepared_request(), GenerationOriginEnum.agent))
+        request = asyncio.create_task(generation.start_agent_generation(prepared_request()))
         await asyncio.to_thread(saving.wait, 5)
         request.cancel()
         with pytest.raises(asyncio.CancelledError):

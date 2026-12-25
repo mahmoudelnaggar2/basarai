@@ -2,7 +2,7 @@
 
 import asyncio
 from copy import deepcopy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -42,7 +42,9 @@ class FakeQuery:
         self._conflict = None
         self._columns = "*"
         self._filters = []
-        self._order = None
+        self._negated = False
+        self._orders = []
+        self._limit = None
         self._single = False
 
     def select(self, columns="*"):
@@ -55,6 +57,10 @@ class FakeQuery:
 
     def update(self, payload):
         self._operation, self._payload = "update", payload
+        return self
+
+    def delete(self):
+        self._operation = "delete"
         return self
 
     def upsert(self, payload, on_conflict, ignore_duplicates=False):
@@ -70,8 +76,23 @@ class FakeQuery:
         self._filters.append(lambda row: row.get(column) in values)
         return self
 
+    @property
+    def not_(self):
+        self._negated = True
+        return self
+
+    def is_(self, column, value):
+        assert (self._negated, value) == (True, "null"), "only not null is supported"
+        self._negated = False
+        self._filters.append(lambda row: row.get(column) is not None)
+        return self
+
     def order(self, column, desc=False):
-        self._order = (column, desc)
+        self._orders.append((column, desc))
+        return self
+
+    def limit(self, size):
+        self._limit = size
         return self
 
     def maybe_single(self):
@@ -97,9 +118,9 @@ class FakeQuery:
 
     def _select(self, rows):
         matches = self._matches(rows)
-        if self._order:
-            column, desc = self._order
+        for column, desc in reversed(self._orders):
             matches.sort(key=lambda row: row[column], reverse=desc)
+        matches = matches[: self._limit]
         if self._columns != "*":
             names = [name.strip() for name in self._columns.split(",")]
             matches = [{name: row.get(name) for name in names} for row in matches]
@@ -119,6 +140,14 @@ class FakeQuery:
             self._check_unique([other for other in rows if other is not row], {**row, **self._payload})
         for row in matches:
             row.update(self._payload, updated_at=self._database.now())
+        return matches
+
+    def _delete(self, rows):
+        matches = self._matches(rows)
+        for row in matches:
+            rows.remove(row)
+            if self._table == "brands":
+                self._database.cascade_brand(row["id"])
         return matches
 
     def _upsert(self, rows):
@@ -159,6 +188,13 @@ class FakeBucket:
         self._database.note_call()
         return self._database.files[path]
 
+    def remove(self, paths):
+        self._database.note_call()
+        if self._database.before_remove:
+            self._database.before_remove()
+        for path in paths:
+            self._database.files.pop(path, None)
+
 
 class FakeSupabase:
     def __init__(self, **tables):
@@ -169,6 +205,9 @@ class FakeSupabase:
         self.before_write = None
         self.files = {}
         self.before_upload = None
+        self.before_remove = None
+        # False stands for a database without the Agent limit's migration.
+        self.has_agent_limit = True
         self.storage = SimpleNamespace(from_=lambda _bucket: FakeBucket(self))
         # True for each call that held up the event loop, and so every request.
         self.calls_on_event_loop = []
@@ -182,12 +221,52 @@ class FakeSupabase:
             self.note_call()
             if name == "read_vault_secret":
                 return SimpleNamespace(data=self.vault[params["secret_id"]])
+            if name == "delete_vault_secret":
+                return SimpleNamespace(data=self.vault.pop(params["secret_id"], None))
+            if name == "create_agent_generation" and self.has_agent_limit:
+                return SimpleNamespace(data=self._create_agent_generation(**params))
             assert name == "insert_vault_secret"
             secret_id = str(uuid4())
             self.vault[secret_id] = params["secret"]
             return SimpleNamespace(data=secret_id)
 
         return SimpleNamespace(execute=execute)
+
+    def _create_agent_generation(
+        self, p_id, p_brand_id, p_daily_limit, p_prompt, p_provider, p_model,
+        p_platform_preset, p_width, p_height, p_logo_mode,
+    ):
+        """What the function in 00019 does, except for simultaneous calls.
+
+        Those are tried against a real database.
+        """
+        assert p_daily_limit >= 1
+        [owner] = [b["owner_user_id"] for b in self.tables["brands"] if b["id"] == p_brand_id]
+        now = datetime.fromisoformat(self.now())
+        used = sorted(row["used_at"] for row in self.usage if row["user_id"] == owner)
+        if len(used) >= p_daily_limit:
+            available_at = used[-p_daily_limit] + timedelta(hours=24)
+            if available_at > now:
+                # Not UTC, because a database may answer in its own timezone.
+                return available_at.astimezone(timezone(timedelta(hours=3))).isoformat()
+        FakeQuery(self, "generations").insert(
+            {
+                "id": p_id, "brand_id": p_brand_id, "status": "pending", "prompt": p_prompt,
+                "provider": p_provider, "model": p_model, "platform_preset": p_platform_preset,
+                "width": p_width, "height": p_height, "logo_mode": p_logo_mode,
+                "origin": "agent",
+            }
+        ).execute()
+        self.usage.append({"user_id": owner, "used_at": now})
+        return None
+
+    def cascade_brand(self, brand_id):
+        for table in ("brand_kits", "provider_keys", "generations"):
+            rows = self.tables[table]
+            rows[:] = [row for row in rows if row["brand_id"] != brand_id]
+
+    def pass_time(self, **duration):
+        self._now += timedelta(**duration)
 
     def note_call(self):
         try:
@@ -200,6 +279,10 @@ class FakeSupabase:
     @property
     def generations(self):
         return self.tables["generations"]
+
+    @property
+    def usage(self):
+        return self.tables["agent_generation_usage"]
 
     def now(self):
         """A clock that never repeats, like the database's updated_at trigger."""

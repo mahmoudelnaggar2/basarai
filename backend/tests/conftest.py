@@ -4,6 +4,7 @@ import os
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from google import genai
 
 # Set required env vars before importing the app
 os.environ.setdefault("SUPABASE_URL", "http://127.0.0.1:54321")
@@ -95,6 +96,7 @@ def supabase(monkeypatch):
         ],
         provider_keys=[],
         generations=[],
+        agent_generation_usage=[],
     )
     monkeypatch.setattr(supabase_module, "create_client", lambda *args, **kwargs: fake)
     supabase_module.get_service_client.cache_clear()
@@ -126,3 +128,29 @@ def web(agent, signed_in_as):
     """The web app, signed in as the User who connected the Agent."""
     signed_in_as(USER_ID)
     return agent
+
+
+@pytest.fixture
+def providers(clerk, supabase, monkeypatch):
+    """Both Providers, with an active key for each on the Old Brand."""
+    from tests.generation_client import LOGO_PATH, HeldProviders, provider_key
+    from tests.test_generate_endpoint import png
+
+    fake = HeldProviders(supabase)
+
+    async def handle(request):
+        if request.url.host == "api.clerk.com":
+            return clerk.handle(request)
+        return await fake.handle_openai(request)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    monkeypatch.setattr(genai, "Client", fake.gemini_client)
+    supabase.tables["provider_keys"] = [provider_key("openai"), provider_key("gemini")]
+    supabase.vault = {"vault-openai": "openai-test-secret", "vault-gemini": "gemini-test-secret"}
+    supabase.files[LOGO_PATH] = png((40, 40), (0, 0, 255))
+    yield fake
+    fake.answer.set()

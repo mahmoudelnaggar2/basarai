@@ -3,10 +3,11 @@
 A Generation is made in three steps, so the slow part can run on its own:
 
 1. prepare_generation: every check that can refuse the request. Writes nothing.
-2. create_generation: saves the pending Generation and returns its ID.
+2. create_generation, or create_agent_generation with its daily limit: saves the
+   pending Generation and returns its ID.
 3. run_generation: calls the Provider, stores the image and saves the outcome.
 
-The web waits for all three. For Agents, start_generation runs the third in the
+The web waits for all three. For Agents, start_agent_generation runs the third in the
 background (ADR-0002). Steps 1 and 2 block, and so does everything step 3 does
 besides calling the Provider, so all of it runs in threads: on the event loop
 it would freeze every other request.
@@ -16,7 +17,7 @@ import asyncio
 import logging
 import traceback
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from app.config import settings
@@ -24,7 +25,6 @@ from app.core.supabase import get_service_client
 from app.core.vault import read_secret
 from app.models.generation import (
     GenerateRequest,
-    GenerationOriginEnum,
     LogoModeEnum,
     ProviderEnum,
 )
@@ -143,31 +143,77 @@ def prepare_generation(
     )
 
 
-def create_generation(
-    prepared: PreparedGeneration, origin: GenerationOriginEnum = GenerationOriginEnum.web
-) -> UUID:
-    """Save the Generation as pending and return its ID."""
+def create_generation(prepared: PreparedGeneration) -> UUID:
+    """Save a web Generation as pending and return its ID.
+
+    Doesn't name the origin, whose default is web, so the web keeps working if
+    this code is deployed before the migrations.
+    """
     generation_id = uuid4()
-    request = prepared.request
-    brand_id = prepared.brand_id
     get_service_client().table("generations").insert(
         {
             "id": str(generation_id),
-            "brand_id": str(brand_id),
+            "brand_id": str(prepared.brand_id),
             "status": "pending",
             **_request_columns(prepared),
-            # The database's default is web. Leaving it out there keeps the web
-            # working if this code is deployed before the migration.
-            **({} if origin is GenerationOriginEnum.web else {"origin": origin.value}),
         }
     ).execute()
+    _log_start(generation_id, prepared)
+    return generation_id
 
+
+def create_agent_generation(prepared: PreparedGeneration) -> UUID:
+    """Save an Agent's Generation as pending, unless its User is at the daily limit.
+
+    One database function checks the limit, creates the Generation and counts
+    it, so simultaneous requests can't exceed the limit.
+    """
+    limit = settings.AGENT_DAILY_GENERATION_LIMIT
+    if limit == 0:
+        raise GenerationRefusedError(
+            "AGENT_GENERATIONS_OFF", "Generations by Agents are turned off in Basar."
+        )
+    generation_id = uuid4()
+    available_at = (
+        get_service_client()
+        .rpc(
+            "create_agent_generation",
+            {
+                "p_id": str(generation_id),
+                "p_brand_id": str(prepared.brand_id),
+                "p_daily_limit": limit,
+                **{f"p_{name}": value for name, value in _request_columns(prepared).items()},
+            },
+        )
+        .execute()
+        .data
+    )
+    if available_at:
+        raise GenerationRefusedError(
+            "DAILY_LIMIT",
+            f"The User has reached the limit of {limit} Agent Generations in 24 hours, "
+            "across all their Brands. "
+            f"Agents can generate again from {_next_minute(available_at)}.",
+        )
+    _log_start(generation_id, prepared)
+    return generation_id
+
+
+def _next_minute(timestamp: str) -> str:
+    """The time in UTC, rounded up so that it is never too early."""
+    time = datetime.fromisoformat(timestamp).astimezone(UTC) + timedelta(
+        seconds=59, microseconds=999_999
+    )
+    return f"{time:%Y-%m-%d %H:%M} UTC"
+
+
+def _log_start(generation_id: UUID, prepared: PreparedGeneration) -> None:
+    request = prepared.request
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
-        generation_id, brand_id, request.provider.value,
+        generation_id, prepared.brand_id, request.provider.value,
         request.platform_preset.value, request.logo_mode.value,
     )
-    return generation_id
 
 
 async def run_generation(generation_id: UUID, prepared: PreparedGeneration) -> dict:
@@ -206,13 +252,11 @@ async def run_generation(generation_id: UUID, prepared: PreparedGeneration) -> d
     return row
 
 
-async def start_generation(
-    prepared: PreparedGeneration, origin: GenerationOriginEnum
-) -> UUID:
+async def start_agent_generation(prepared: PreparedGeneration) -> UUID:
     """Create the Generation and run it in the background. Returns its ID at once."""
 
     async def create_and_run() -> UUID:
-        generation_id = await asyncio.to_thread(create_generation, prepared, origin)
+        generation_id = await asyncio.to_thread(create_agent_generation, prepared)
         background.start(
             _run_in_background(generation_id, prepared), name=f"generation {generation_id}"
         )

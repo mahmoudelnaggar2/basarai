@@ -16,7 +16,6 @@ from app.mcp.requests import tool_call
 from app.models.brand import BrandListItem, BrandName, BrandResponse
 from app.models.generation import (
     GenerateRequest,
-    GenerationOriginEnum,
     GenerationStatusEnum,
     LogoModeEnum,
     PlatformPresetEnum,
@@ -265,7 +264,8 @@ async def start_generation(
 
     The image takes up to two minutes. Get it with check_generation. It keeps
     going if you disconnect, and each call may cost the User money, so never
-    call this again for an image that is still being made.
+    call this again for an image that is still being made. Each User has a daily
+    limit on Generations by Agents, and failed ones count.
 
     If the User hasn't said where the image will be used, ask the User which
     platform it is for. Never guess the preset. Never ask for a Provider Key:
@@ -293,7 +293,7 @@ async def start_generation(
             return generation.prepare_generation(brand_id, user_id, request)
 
         prepared = await asyncio.to_thread(check_everything)
-        generation_id = await generation.start_generation(prepared, GenerationOriginEnum.agent)
+        generation_id = await generation.start_agent_generation(prepared)
         return GenerationState(
             generation_id=str(generation_id),
             status=GenerationStatusEnum.pending,

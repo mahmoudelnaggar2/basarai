@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 from pydantic import (
     AnyHttpUrl,
+    Field,
     SecretStr,
     TypeAdapter,
     ValidationError,
@@ -38,6 +39,9 @@ class Settings(BaseSettings):
     # Agent access. Off while MCP_SERVER_URL is empty.
     MCP_SERVER_URL: str = ""
     CLERK_SECRET_KEY: SecretStr = SecretStr("")
+    # How many Generations a User's Agents can start in any 24 hours, across all
+    # their Brands. 0 stops Agents from generating.
+    AGENT_DAILY_GENERATION_LIMIT: int = Field(default=50, ge=0, le=100_000)
 
     model_config = SettingsConfigDict(
         env_file=".env",

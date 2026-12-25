@@ -84,6 +84,8 @@ _NEXT_STEP = {
     "KIT_BUSY": "Wait a moment, then try again.",
     "GENERATION_NOT_FOUND": "Use the generation_id that start_generation returned.",
     "PROVIDER_REQUIRED": "Ask the User which one to use, then give it as provider.",
+    "DAILY_LIMIT": "Tell the User. They can still generate on Basar's web app.",
+    "AGENT_GENERATIONS_OFF": "Tell the User. They can still generate on Basar's web app.",
     "DUPLICATE_BRAND_NAME": "Ask the User for another name, or suggest one.",
 }
 
