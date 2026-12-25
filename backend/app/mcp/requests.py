@@ -10,6 +10,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.services.errors import ServiceError
+
 logger = logging.getLogger("app.mcp")
 
 request_id_var: ContextVar[str] = ContextVar("mcp_request_id", default="-")
@@ -74,18 +76,30 @@ class RequestMiddleware:
             request_id_var.reset(reset_token)
 
 
+# What the Agent should do about an error, after the message the web also shows.
+_NEXT_STEP = {
+    "BRAND_NOT_FOUND": "Use list_brands to see the User's Brands.",
+    "DUPLICATE_BRAND_NAME": "Ask the User for another name, or suggest one.",
+}
+
+
+def log_refused(name: str) -> None:
+    logger.info("mcp tool=%s outcome=refused request_id=%s", name, request_id_var.get())
+
+
 @contextmanager
 def tool_call(name: str) -> Iterator[None]:
     """Log a tool's outcome, and keep unexpected errors away from the Agent.
 
-    A ToolError raised inside is for the Agent to read, so it passes through.
+    A ServiceError raised inside is safe to show, so the Agent gets its message.
     """
     request_id = request_id_var.get()
     try:
         yield
-    except ToolError:
-        logger.info("mcp tool=%s outcome=refused request_id=%s", name, request_id)
-        raise
+    except ServiceError as exc:
+        log_refused(name)
+        message = exc.message.removesuffix(".") + "."
+        raise ToolError(f"{message} {_NEXT_STEP.get(exc.code, '')}".strip()) from None
     except Exception as exc:
         # Only the type: messages from the database can hold a User's data.
         logger.error(

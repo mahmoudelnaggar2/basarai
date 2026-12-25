@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 import httpx
-from mcp.server import MCPServer
 from mcp.server.auth.routes import create_protected_resource_routes
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import TransportSecuritySettings
@@ -14,6 +13,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.mcp.auth import ClerkTokenVerifier
 from app.mcp.requests import RequestMiddleware, configure_logging
+from app.mcp.server import BasarMCPServer
 from app.mcp.tools import register_tools
 
 MCP_PATH = "/mcp"
@@ -63,7 +63,7 @@ class McpEndpoint:
         await self._app(scope, receive, send)
 
     def _build(self, http: httpx.AsyncClient):
-        server = MCPServer(
+        server = BasarMCPServer(
             name="basar",
             title="Basar",
             instructions="Basar makes on-brand social images for the User's Brands.",

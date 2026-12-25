@@ -3,7 +3,7 @@ from binascii import Error as BinasciiError
 import json
 import logging
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from storage3.exceptions import StorageException
@@ -20,14 +20,15 @@ from app.models.generation import (
     GenerationResponse,
     ProviderEnum,
 )
+from app.routers.errors import error_response as _error_response
+from app.routers.errors import get_brand_or_404 as _get_brand_or_404
+from app.services.brands import BrandNotFoundError
+from app.services.errors import ServiceError
 from app.services.generation import (
-    BrandNotFoundError,
-    GenerationError,
     GenerationInternalError,
     GenerationRefusedError,
     ProviderFailedError,
     create_generation,
-    get_owned_brand,
     prepare_generation,
     run_generation,
 )
@@ -38,20 +39,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/brands/{brand_id}", tags=["generations"])
 
 
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={
-            "error": {
-                "code": code,
-                "message": message,
-                "request_id": str(uuid4()),
-            }
-        },
-    )
-
-
-_STATUS_FOR_ERROR: dict[type[GenerationError], int] = {
+_STATUS_FOR_ERROR: dict[type[ServiceError], int] = {
     BrandNotFoundError: 404,
     GenerationRefusedError: 400,
     ProviderFailedError: 502,
@@ -59,15 +47,8 @@ _STATUS_FOR_ERROR: dict[type[GenerationError], int] = {
 }
 
 
-def _to_http_error(error: GenerationError) -> HTTPException:
+def _to_http_error(error: ServiceError) -> HTTPException:
     return _error_response(_STATUS_FOR_ERROR[type(error)], error.code, error.message)
-
-
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    try:
-        return get_owned_brand(brand_id, user_id)
-    except BrandNotFoundError as exc:
-        raise _to_http_error(exc) from exc
 
 
 def _derive_download_filename(image_url: str | None, row: dict, brand_name: str) -> str | None:
@@ -216,7 +197,7 @@ async def generate_image(
         prepared = prepare_generation(brand_id, current_user.id, body)
         generation_id = create_generation(prepared)
         row = await run_generation(generation_id, prepared)
-    except GenerationError as exc:
+    except ServiceError as exc:
         raise _to_http_error(exc) from exc
     return _build_response(row, prepared.brand["name"])
 

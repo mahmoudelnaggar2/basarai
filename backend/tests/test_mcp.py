@@ -26,6 +26,10 @@ from app.core.auth import User, get_current_user
 from app.main import app
 from tests.conftest import (
     CLERK_USER_ID,
+    MISSING_BRAND_ID,
+    NEW_BRAND_ID,
+    OLD_BRAND_ID,
+    OTHER_BRAND_ID,
     OTHER_CLERK_USER_ID,
     USER_ID,
 )
@@ -38,7 +42,7 @@ OTHER_TOKEN = "oat_other-token-value"
 
 # Pinned on purpose: a new tool must be added here deliberately, so a delete,
 # Provider Key or admin tool can't slip in unnoticed.
-EXPECTED_TOOLS = ["list_brands"]
+EXPECTED_TOOLS = ["list_brands", "get_brand", "create_brand", "rename_brand"]
 
 
 def clerk_token(subject=CLERK_USER_ID, **overrides):
@@ -122,6 +126,19 @@ def call_tool(client, name, arguments=None, token=TOKEN):
     return response.json()["result"]
 
 
+def tool_error(result):
+    """The text the Agent reads after a refused call."""
+    assert result["isError"]
+    [content] = result["content"]
+    assert "structuredContent" not in result
+    return content["text"].removeprefix("Error executing tool ").partition(": ")[2]
+
+
+def published_tool(client, name):
+    tools = send(client, "tools/list").json()["result"]["tools"]
+    return next(tool for tool in tools if tool["name"] == name)
+
+
 def assert_sign_in_required(response):
     assert response.status_code == 401
     challenge = response.headers["www-authenticate"]
@@ -153,6 +170,36 @@ def test_the_exact_list_of_tools(agent):
     tools = send(agent, "tools/list").json()["result"]["tools"]
 
     assert [tool["name"] for tool in tools] == EXPECTED_TOOLS
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("list_brands", {"readOnlyHint": True, "openWorldHint": False}),
+        ("get_brand", {"readOnlyHint": True, "openWorldHint": False}),
+        (
+            "create_brand",
+            {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "idempotentHint": False,
+                "openWorldHint": False,
+            },
+        ),
+        (
+            # It replaces the old name, which MCP counts as destructive.
+            "rename_brand",
+            {
+                "readOnlyHint": False,
+                "destructiveHint": True,
+                "idempotentHint": True,
+                "openWorldHint": False,
+            },
+        ),
+    ],
+)
+def test_tools_say_what_they_can_change(agent, name, expected):
+    assert published_tool(agent, name)["annotations"] == expected
 
 
 def test_the_app_can_start_more_than_once(clerk, supabase):
@@ -201,7 +248,7 @@ def test_each_user_gets_only_their_own_brands(agent):
 
 
 def test_an_agent_cannot_choose_whose_brands_to_list(agent):
-    [tool] = send(agent, "tools/list").json()["result"]["tools"]
+    tool = published_tool(agent, "list_brands")
 
     assert tool["inputSchema"].get("properties", {}) == {}
 
@@ -229,6 +276,177 @@ def test_a_failing_tool_hides_internal_details(agent, supabase):
     [content] = result["content"]
     assert "try again" in content["text"]
     assert "internal detail" not in json.dumps(result)
+
+
+# --- Get, create and rename a Brand ------------------------------------------
+
+
+@pytest.fixture
+def web(agent, signed_in_as):
+    """The web app, signed in as the User who connected the Agent."""
+    signed_in_as(USER_ID)
+    return agent
+
+
+def provider_key(brand_id, provider, is_active):
+    return {
+        "id": f"key-{provider}-{is_active}",
+        "brand_id": brand_id,
+        "provider": provider,
+        "is_active": is_active,
+        "vault_secret_id": "vault-private-id",
+        "key_hint": "hint-private",
+        "label": "label-private",
+    }
+
+
+def test_get_brand_returns_what_the_web_returns_and_more(agent, web, supabase):
+    supabase.tables["provider_keys"] = [
+        provider_key(OLD_BRAND_ID, "openai", True),
+        provider_key(OLD_BRAND_ID, "openai", False),
+        provider_key(OLD_BRAND_ID, "gemini", False),
+        provider_key(NEW_BRAND_ID, "gemini", True),
+    ]
+
+    result = call_tool(agent, "get_brand", {"brand_id": OLD_BRAND_ID})
+
+    assert not result["isError"]
+    brand = web.get(f"/brands/{OLD_BRAND_ID}").json()
+    assert brand["kit_status"] == "complete"
+    assert result["structuredContent"] == {
+        **brand,
+        "has_logo": True,
+        "providers": [
+            {"provider": "openai", "has_active_key": True},
+            {"provider": "gemini", "has_active_key": False},
+        ],
+    }
+    # The key, its hint, its label and its place in the Vault stay in Basar.
+    assert "private" not in json.dumps(result)
+
+
+def test_get_a_brand_with_nothing_set_up(agent):
+    brand = call_tool(agent, "get_brand", {"brand_id": NEW_BRAND_ID})["structuredContent"]
+
+    assert (brand["has_logo"], brand["logo_url"]) == (False, None)
+    assert brand["kit_status"] == "not_started"
+    assert [p["has_active_key"] for p in brand["providers"]] == [False, False]
+
+
+def test_create_brand(agent, web, supabase):
+    result = call_tool(agent, "create_brand", {"name": "  Fresh Brand "})
+
+    assert not result["isError"]
+    brand = result["structuredContent"]
+    assert (brand["name"], brand["kit_status"]) == ("Fresh Brand", "not_started")
+    assert web.get(f"/brands/{brand['id']}").json() == brand
+    assert supabase.tables["brands"][-1]["owner_user_id"] == USER_ID
+
+
+def test_rename_brand(agent, web):
+    result = call_tool(
+        agent, "rename_brand", {"brand_id": OLD_BRAND_ID, "name": " Better Brand "}
+    )
+
+    assert not result["isError"]
+    brand = result["structuredContent"]
+    assert (brand["id"], brand["name"]) == (OLD_BRAND_ID, "Better Brand")
+    assert web.get(f"/brands/{OLD_BRAND_ID}").json() == brand
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("create_brand", {}), ("rename_brand", {"brand_id": OLD_BRAND_ID})],
+)
+def test_a_name_in_use_asks_for_another(agent, supabase, tool, arguments):
+    before = json.dumps(supabase.tables["brands"])
+
+    result = call_tool(agent, tool, {**arguments, "name": "NEW brand"})
+
+    assert tool_error(result) == (
+        "A brand with this name already exists. "
+        "Ask the User for another name, or suggest one."
+    )
+    assert json.dumps(supabase.tables["brands"]) == before
+
+
+@pytest.mark.parametrize("name", ["", " a ", "x" * 121])
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [("create_brand", {}), ("rename_brand", {"brand_id": OLD_BRAND_ID})],
+)
+def test_an_invalid_name_changes_nothing(agent, supabase, tool, arguments, name):
+    result = call_tool(agent, tool, {**arguments, "name": name})
+
+    assert tool_error(result) == (
+        "Nothing was done. Fix this and try again: "
+        "name: Brand name must be between 2 and 120 characters"
+    )
+    assert supabase.writes == []
+
+
+# Every tool that takes a Brand, with arguments that would otherwise work.
+BRAND_TOOLS = [
+    pytest.param("get_brand", {}, id="get_brand"),
+    pytest.param("rename_brand", {"name": "Taken Over"}, id="rename_brand"),
+]
+
+
+def test_every_tool_that_takes_a_brand_is_in_the_ownership_tests(agent):
+    tools = send(agent, "tools/list").json()["result"]["tools"]
+
+    taking_a_brand = [t["name"] for t in tools if "brand_id" in t["inputSchema"]["properties"]]
+    assert taking_a_brand == [param.id for param in BRAND_TOOLS]
+
+
+@pytest.mark.parametrize(("tool", "arguments"), BRAND_TOOLS)
+def test_someone_elses_brand_looks_exactly_like_a_missing_one(agent, supabase, tool, arguments):
+    before = json.dumps(supabase.tables)
+
+    others = call_tool(agent, tool, {**arguments, "brand_id": OTHER_BRAND_ID})
+    missing = call_tool(agent, tool, {**arguments, "brand_id": MISSING_BRAND_ID})
+
+    assert others == missing
+    assert tool_error(others) == "Brand not found. Use list_brands to see the User's Brands."
+    assert json.dumps(supabase.tables) == before
+
+
+@pytest.mark.parametrize("brand_id", ["Old Brand", "", 7, None])
+@pytest.mark.parametrize(("tool", "arguments"), BRAND_TOOLS)
+def test_an_invalid_brand_id(agent, supabase, tool, arguments, brand_id):
+    result = call_tool(agent, tool, {**arguments, "brand_id": brand_id})
+
+    assert tool_error(result) == (
+        "Nothing was done. Fix this and try again: "
+        "brand_id: Not a Brand ID. Use list_brands to find it"
+    )
+    assert ("select", "brands") not in supabase.queries
+
+
+def test_missing_and_mistyped_arguments(agent):
+    result = call_tool(agent, "rename_brand", {"name": ["private-value"]})
+
+    assert tool_error(result) == (
+        "Nothing was done. Fix this and try again: "
+        "brand_id: Field required; name: Input should be a valid string"
+    )
+
+
+def test_refused_calls_leave_no_user_data_in_any_log(agent, caplog):
+    caplog.set_level(logging.INFO)
+
+    call_tool(agent, "create_brand", {"name": "private-value" * 20})
+    call_tool(agent, "create_brand", {"name": ["private-value"]})
+    call_tool(agent, "create_brand", {"name": "New Brand"})
+    call_tool(agent, "get_brand", {"brand_id": "private-value"})
+    call_tool(agent, "get_brand", {"brand_id": OTHER_BRAND_ID})
+
+    logged = [record.getMessage() for record in caplog.records]
+    refused = [line for line in logged if "outcome=refused" in line]
+    assert len(refused) == 5
+    assert all("request_id=" in line and "request_id=-" not in line for line in refused)
+    for private in ("private-value", "New Brand", USER_ID, TOKEN):
+        assert private not in "\n".join(logged)
 
 
 # --- Sign-in: refused tokens -------------------------------------------------
