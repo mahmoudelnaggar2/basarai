@@ -74,7 +74,23 @@ def supabase(monkeypatch):
             _brand(OTHER_BRAND_ID, OTHER_USER_ID, "Other Brand", "2026-01-15T00:00:00+00:00"),
             _brand(NEW_BRAND_ID, USER_ID, "New Brand", "2026-02-01T00:00:00+00:00"),
         ],
-        brand_kits=[{"brand_id": OLD_BRAND_ID, "status": "complete"}],
+        brand_kits=[
+            {
+                "brand_id": OLD_BRAND_ID,
+                "tagline": "Old but gold",
+                "tone": "friendly",
+                "audience": "Tea lovers",
+                "colors": ["#112233"],
+                "avoid_words": "cheap",
+                "summary": (
+                    "Brand: Old Brand\nTagline: Old but gold\nTone: friendly\n"
+                    "Audience: Tea lovers\nColors: #112233\nAvoid: cheap"
+                ),
+                "status": "complete",
+                "completed_at": "2026-01-02T00:00:00+00:00",
+                "updated_at": "2026-01-03T00:00:00+00:00",
+            }
+        ],
         provider_keys=[],
     )
     monkeypatch.setattr(supabase_module, "create_client", lambda *args, **kwargs: fake)

@@ -73,6 +73,8 @@ class FakeQuery:
         self._database.queries.append((self._operation, self._table))
         if self._table in self._database.broken_tables:
             raise RuntimeError(f"internal detail: {self._table} is broken")
+        if self._operation != "select" and self._database.before_write:
+            self._database.before_write()
         rows = getattr(self, f"_{self._operation}")(self._database.tables[self._table])
         rows = deepcopy(rows)
         if self._single:
@@ -138,6 +140,7 @@ class FakeSupabase:
         self.queries = []
         self.broken_tables = set()
         self.vault = {}
+        self.before_write = None
         self._now = datetime(2026, 6, 1, tzinfo=UTC)
 
     def table(self, name):
