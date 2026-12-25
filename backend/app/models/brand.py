@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, field_validator
+from pydantic import AfterValidator, BaseModel
 
 
 def _validate_brand_name(v: str) -> str:
@@ -11,22 +11,16 @@ def _validate_brand_name(v: str) -> str:
     return v
 
 
-class CreateBrandRequest(BaseModel):
-    name: str
+# The rules for a Brand's name, for the web and for Agents.
+BrandName = Annotated[str, AfterValidator(_validate_brand_name)]
 
-    @field_validator("name")
-    @classmethod
-    def validate_name(cls, v: str) -> str:
-        return _validate_brand_name(v)
+
+class CreateBrandRequest(BaseModel):
+    name: BrandName
 
 
 class UpdateBrandRequest(BaseModel):
-    name: str
-
-    @field_validator("name")
-    @classmethod
-    def validate_name(cls, v: str) -> str:
-        return _validate_brand_name(v)
+    name: BrandName
 
 
 class BrandResponse(BaseModel):
