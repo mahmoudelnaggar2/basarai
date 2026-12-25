@@ -7,6 +7,12 @@ class KitStatusEnum(str, Enum):
     complete = "complete"
 
 
+def missing_answers(tone: str | None, audience: str | None, colors: list[str]) -> list[str]:
+    """The answers a Brand Kit still needs to be complete. The others are optional."""
+    answers = {"tone": tone, "audience": audience, "colors": colors or None}
+    return [name for name, answer in answers.items() if answer is None]
+
+
 def derive_status(
     tagline: str | None,
     tone: str | None,
@@ -14,7 +20,7 @@ def derive_status(
     colors: list[str],
     avoid_words: str | None,
 ) -> KitStatusEnum:
-    if tone is not None and audience is not None and len(colors) >= 1:
+    if not missing_answers(tone, audience, colors):
         return KitStatusEnum.complete
     if (
         tagline is None

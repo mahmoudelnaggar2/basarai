@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from app.core.auth import User, get_current_user
 from app.core.supabase import get_service_client
@@ -12,33 +12,13 @@ from app.models.provider_key import (
     ProviderKeyResponse,
     ValidateKeyResponse,
 )
+from app.routers.errors import error_response as _error_response
+from app.routers.errors import get_brand_or_404 as _get_brand_or_404
 from app.services.provider_validation import validate_provider_key
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/brands/{brand_id}/keys", tags=["provider-keys"])
-
-
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={"error": {"code": code, "message": message, "request_id": str(uuid4())}},
-    )
-
-
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
-    return result.data
 
 
 def _get_key_or_404(brand_id: UUID, key_id: UUID) -> dict:
