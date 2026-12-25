@@ -8,6 +8,11 @@ export interface Profile {
   updated_at: string
 }
 
+export interface AgentAccess {
+  /** Null while agent access is off. */
+  server_url: string | null
+}
+
 export interface UpdateProfileRequest {
   full_name?: string | null
   avatar_url?: string | null

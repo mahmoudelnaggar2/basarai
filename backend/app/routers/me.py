@@ -1,9 +1,10 @@
 import logging
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, status
+from app.config import settings
 from app.core.auth import User, get_current_user, is_admin_email
 from app.core.supabase import get_service_client
-from app.models.profile import ProfileResponse, UpdateProfileRequest
+from app.models.profile import AgentAccessResponse, ProfileResponse, UpdateProfileRequest
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,16 @@ async def get_profile(current_user: User = Depends(get_current_user)):
         created_at=result.data["created_at"],
         updated_at=result.data["updated_at"],
     )
+
+
+@router.get(
+    "/me/agent-access",
+    response_model=AgentAccessResponse,
+    dependencies=[Depends(get_current_user)],
+)
+async def get_agent_access():
+    """The exact address to give an Agent. Clerk tokens only work for this address."""
+    return AgentAccessResponse(server_url=settings.MCP_SERVER_URL or None)
 
 
 @router.patch("/me", response_model=ProfileResponse)
