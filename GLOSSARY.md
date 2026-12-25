@@ -12,6 +12,10 @@ _Avoid_: Customer, member
 An AI assistant, such as Claude or Codex, that a **User** connects to Basar to act on their behalf. It reaches every **Brand** that **User** owns.
 _Avoid_: Bot, client, integration
 
+**Agent access**:
+Whether a **User**'s **Agents** may use Basar. Each **User** turns it on or off for all their **Agents** at once.
+_Avoid_: Connection, permission
+
 **Brand**:
 A business identity owned by one **User**, with its own **Brand Kit**, **Provider Keys** and **Generations**.
 _Avoid_: Workspace, project, client

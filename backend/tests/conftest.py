@@ -44,6 +44,16 @@ def _brand(brand_id, owner, name, created_at, logo_path=None):
     }
 
 
+def _profile(user_id, clerk_user_id):
+    return {
+        "user_id": user_id,
+        "clerk_user_id": clerk_user_id,
+        "agent_access_enabled": True,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    }
+
+
 @pytest.fixture
 def client():
     return TestClient(app)
@@ -66,8 +76,8 @@ def supabase(monkeypatch):
     """Two Users with Brands, behind the client every part of the app shares."""
     fake = FakeSupabase(
         profiles=[
-            {"user_id": USER_ID, "clerk_user_id": CLERK_USER_ID},
-            {"user_id": OTHER_USER_ID, "clerk_user_id": OTHER_CLERK_USER_ID},
+            _profile(USER_ID, CLERK_USER_ID),
+            _profile(OTHER_USER_ID, OTHER_CLERK_USER_ID),
         ],
         brands=[
             _brand(

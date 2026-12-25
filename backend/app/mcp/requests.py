@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from uuid import uuid4
 
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import INVALID_REQUEST
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -39,8 +40,12 @@ class SignInUnavailableError(Exception):
     """The token could not be checked, so the request can't be let through."""
 
 
+class AgentAccessOffError(Exception):
+    """The User has turned off access for all their Agents."""
+
+
 class RequestMiddleware:
-    """Give each request an ID, log its outcome, and answer 503 when sign-in is down."""
+    """Give each request an ID, log its outcome, and answer when sign-in stops it."""
 
     def __init__(self, app: ASGIApp):
         self.app = app
@@ -72,6 +77,25 @@ class RequestMiddleware:
                     }
                 },
                 status_code=503,
+            )
+            await response(scope, receive, send_and_log)
+        except AgentAccessOffError:
+            # Not a 401, which sends Agents to sign in again for nothing. Agents
+            # show the message only from a JSON-RPC error.
+            response = JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": INVALID_REQUEST,
+                        "message": (
+                            "The User has turned off Agent access in Basar. Signing in again "
+                            "won't help. Only they can turn it back on, on Basar's Account page."
+                        ),
+                        "data": {"request_id": request_id},
+                    },
+                },
+                status_code=403,
             )
             await response(scope, receive, send_and_log)
         finally:

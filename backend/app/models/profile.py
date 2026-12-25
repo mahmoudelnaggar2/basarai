@@ -1,7 +1,7 @@
 import re
 from datetime import datetime
 from typing import Optional
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, StrictBool, field_validator
 
 
 class ProfileResponse(BaseModel):
@@ -15,7 +15,12 @@ class ProfileResponse(BaseModel):
 
 
 class AgentAccessResponse(BaseModel):
-    server_url: str | None  # None while Agent access is off
+    server_url: str | None  # None while Agent access is off for everyone
+    enabled: bool  # The User's own switch
+
+
+class UpdateAgentAccessRequest(BaseModel):
+    enabled: StrictBool
 
 
 class UpdateProfileRequest(BaseModel):

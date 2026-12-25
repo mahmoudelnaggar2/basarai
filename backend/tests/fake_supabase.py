@@ -11,7 +11,7 @@ from postgrest.exceptions import APIError
 
 # What the database fills in when a row is created without it.
 ROW_DEFAULTS = {
-    "profiles": lambda: {"user_id": str(uuid4())},
+    "profiles": lambda: {"user_id": str(uuid4()), "agent_access_enabled": True},
     "brands": lambda: {"id": str(uuid4()), "logo_path": None},
     "provider_keys": lambda: {"id": str(uuid4())},
     "generations": lambda: {
@@ -122,6 +122,7 @@ class FakeQuery:
         self._database.queries.append((self._operation, self._table))
         if self._table in self._database.broken_tables:
             raise RuntimeError(f"internal detail: {self._table} is broken")
+        self._check_columns()
         if self._operation != "select" and self._database.before_write:
             self._database.before_write()
         rows = getattr(self, f"_{self._operation}")(self._database.tables[self._table])
@@ -130,6 +131,20 @@ class FakeQuery:
             # The real client answers None, not an empty result.
             return SimpleNamespace(data=rows[0]) if rows else None
         return SimpleNamespace(data=rows)
+
+    def _check_columns(self):
+        """Naming a column its migration hasn't added yet is an error. `*` isn't."""
+        named = self._columns if self._operation == "select" else self._payload or ()
+        for column in self._database.missing_columns:
+            if column in named:
+                raise APIError(
+                    {
+                        "code": "42703" if self._operation == "select" else "PGRST204",
+                        "message": f"column {self._table}.{column} does not exist",
+                        "details": None,
+                        "hint": None,
+                    }
+                )
 
     def _matches(self, rows):
         return [row for row in rows if all(match(row) for match in self._filters)]
@@ -219,6 +234,7 @@ class FakeSupabase:
         self.tables = tables
         self.queries = []
         self.broken_tables = set()
+        self.missing_columns = set()
         self.vault = {}
         self.before_write = None
         self.files = {}

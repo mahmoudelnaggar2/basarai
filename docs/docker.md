@@ -74,6 +74,8 @@ Set `MCP_SERVER_URL` to let Agents such as Claude and Codex connect. It must be 
 
 Next.js forwards `/mcp` and `/.well-known/oauth-protected-resource/mcp` to the backend. The Clerk instance must issue opaque OAuth access tokens and have **Include Audience** turned on. See [ADR-0001](adr/0001-check-agent-tokens-with-clerk.md) for why tokens are checked on every request.
 
+Each User can also turn off all their own Agents on the Account page. Their next request is refused with a 403. This needs migration `00020`; until it has run, every Agent is refused with a 503. See [ADR-0003](adr/0003-let-users-turn-off-agent-access-in-basar.md).
+
 `AGENT_DAILY_GENERATION_LIMIT` caps how many Generations a User's Agents can start in any rolling 24 hours, across all their Brands. Failed Generations count, and deleting a Generation or Brand frees nothing. Generations made on the web neither count nor are blocked. It must be a whole number from 0 to 100000, or the backend won't start.
 
 ## Verify

@@ -13,7 +13,12 @@ from app.core.clerk_oauth import (
     TokenRefusedError,
     verify_agent_token,
 )
-from app.mcp.requests import SignInUnavailableError, request_id_var
+from app.mcp.requests import (
+    AgentAccessOffError,
+    SignInUnavailableError,
+    request_id_var,
+)
+from app.services.agent_access import is_agent_access_enabled
 
 logger = logging.getLogger("app.mcp.auth")
 
@@ -53,12 +58,20 @@ class ClerkTokenVerifier:
         try:
             # The same lookup the web uses, which creates a missing profile.
             user_id = await asyncio.to_thread(resolve_profile, verified.subject)
+            access_enabled = await asyncio.to_thread(is_agent_access_enabled, user_id)
         except Exception as exc:
             logger.error(
                 "mcp sign-in outcome=unavailable reason=profile_%s request_id=%s",
                 type(exc).__name__, request_id_var.get(),
             )
             raise SignInUnavailableError from None
+
+        if not access_enabled:
+            logger.info(
+                "mcp sign-in outcome=refused reason=access_off request_id=%s",
+                request_id_var.get(),
+            )
+            raise AgentAccessOffError
 
         return AccessToken(
             # Nothing needs the token after this point, so don't carry it along.

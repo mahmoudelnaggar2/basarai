@@ -357,7 +357,7 @@ def test_agents_can_only_use_known_filters(agent, supabase, arguments):
     result = call_tool(agent, "list_history", {"brand_id": OLD_BRAND_ID, **arguments})
 
     assert "Nothing was done. Fix this and try again" in tool_error(result)
-    assert supabase.queries == [("select", "profiles")]
+    assert set(supabase.queries) == {("select", "profiles")}
 
 
 def test_the_input_definition_lists_the_filters(agent):

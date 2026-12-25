@@ -2,6 +2,7 @@
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { CopyField } from '@/components/account/copy-field'
+import { AgentAccessSwitch } from '@/components/account/agent-access-switch'
 import { useAgentAccess } from '@/hooks/use-agent-access'
 
 const link = 'text-brand underline underline-offset-2'
@@ -9,9 +10,9 @@ const steps = 'list-decimal space-y-2 pl-5'
 
 /** How to give Claude or Codex access to Basar. Shows nothing while agent access is off. */
 export function ConnectAgent() {
-  const { serverUrl, failed } = useAgentAccess()
+  const { access, failed, save } = useAgentAccess()
 
-  if (!serverUrl && !failed) return null
+  if (!access?.server_url && !failed) return null
 
   return (
     <Card>
@@ -24,10 +25,14 @@ export function ConnectAgent() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6 text-[13px] leading-relaxed">
-        {serverUrl ? (
-          <Instructions serverUrl={serverUrl} />
+        {access?.server_url ? (
+          <>
+            <AgentAccessSwitch enabled={access.enabled} onSave={save} />
+            {access.enabled && <Instructions serverUrl={access.server_url} />}
+            <Disconnect enabled={access.enabled} />
+          </>
         ) : (
-          <p className="text-destructive">Couldn&apos;t load the server address. Reload the page to try again.</p>
+          <p className="text-destructive">Couldn&apos;t load agent access. Reload the page to try again.</p>
         )}
       </CardContent>
     </Card>
@@ -35,7 +40,7 @@ export function ConnectAgent() {
 }
 
 function Instructions({ serverUrl }: { serverUrl: string }) {
-  const isLocal = new URL(serverUrl).hostname === 'localhost'
+  const isLocal = ['localhost', '127.0.0.1'].includes(new URL(serverUrl).hostname)
 
   return (
     <>
@@ -106,31 +111,40 @@ function Instructions({ serverUrl }: { serverUrl: string }) {
         </ol>
       </section>
 
-      <section className="space-y-2 border-t pt-6">
-        <h2 className="font-medium">Disconnect an agent</h2>
-        <ul className="list-disc space-y-2 pl-5">
-          <li>
-            <b>Claude:</b> open{' '}
-            <a className={link} href="https://claude.ai/customize/connectors/yours" target="_blank" rel="noreferrer">
-              your connectors
-            </a>
-            , select Basar and choose <b>Disconnect</b>.
-          </li>
-          <li>
-            <b>Claude Code:</b> run <Command>claude mcp logout basar</Command>, then{' '}
-            <Command>claude mcp remove basar</Command>.
-          </li>
-          <li>
-            <b>Codex:</b> run <Command>codex mcp logout basar</Command>, then{' '}
-            <Command>codex mcp remove basar</Command>.
-          </li>
-        </ul>
-        <p className="text-muted-foreground">
-          This signs the agent out on its side. Basar can&apos;t end an agent&apos;s access from this
-          page, so access it was already given may not stop right away.
-        </p>
-      </section>
     </>
+  )
+}
+
+function Disconnect({ enabled }: { enabled: boolean }) {
+  return (
+    <section className="space-y-2 border-t pt-6">
+      <h2 className="font-medium">Disconnect an agent</h2>
+      <p>
+        {enabled && 'To stop every agent at once, turn off agent access above. '}
+        To disconnect one agent, sign it out where you use it:
+      </p>
+      <ul className="list-disc space-y-2 pl-5">
+        <li>
+          <b>Claude:</b> open{' '}
+          <a className={link} href="https://claude.ai/customize/connectors/yours" target="_blank" rel="noreferrer">
+            your connectors
+          </a>
+          , select Basar and choose <b>Disconnect</b>.
+        </li>
+        <li>
+          <b>Claude Code:</b> run <Command>claude mcp logout basar</Command>, then{' '}
+          <Command>claude mcp remove basar</Command>.
+        </li>
+        <li>
+          <b>Codex:</b> run <Command>codex mcp logout basar</Command>, then{' '}
+          <Command>codex mcp remove basar</Command>.
+        </li>
+      </ul>
+      <p className="text-muted-foreground">
+        Basar can&apos;t confirm that signing out ended an agent&apos;s access. Turning off agent
+        access is the sure way to stop it.
+      </p>
+    </section>
   )
 }
 

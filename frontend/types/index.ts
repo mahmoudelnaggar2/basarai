@@ -9,8 +9,10 @@ export interface Profile {
 }
 
 export interface AgentAccess {
-  /** Null while agent access is off. */
+  /** Null while agent access is off for everyone. */
   server_url: string | null
+  /** The user's own switch for all their agents. */
+  enabled: boolean
 }
 
 export interface UpdateProfileRequest {
