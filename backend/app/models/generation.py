@@ -1,8 +1,8 @@
 from datetime import datetime
 from enum import Enum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field
 
 
 class ProviderEnum(str, Enum):
@@ -40,21 +40,29 @@ class PlatformPresetEnum(str, Enum):
     youtube_banner = "youtube_banner"
 
 
+class GenerationOriginEnum(str, Enum):
+    web = "web"
+    agent = "agent"
+
+
+def _strip_prompt(v: str) -> str:
+    v = v.strip()
+    if len(v) < 3:
+        raise ValueError("Prompt must be at least 3 characters after trimming")
+    if len(v) > 4000:
+        raise ValueError("Prompt must be at most 4000 characters after trimming")
+    return v
+
+
+# The rules for a prompt, for the web and for Agents.
+Prompt = Annotated[str, Field(min_length=3, max_length=4000), AfterValidator(_strip_prompt)]
+
+
 class GenerateRequest(BaseModel):
-    prompt: str = Field(..., min_length=3, max_length=4000)
+    prompt: Prompt
     provider: ProviderEnum
     platform_preset: PlatformPresetEnum
     logo_mode: LogoModeEnum = LogoModeEnum.none
-
-    @field_validator("prompt")
-    @classmethod
-    def strip_prompt(cls, v: str) -> str:
-        v = v.strip()
-        if len(v) < 3:
-            raise ValueError("Prompt must be at least 3 characters after trimming")
-        if len(v) > 4000:
-            raise ValueError("Prompt must be at most 4000 characters after trimming")
-        return v
 
 
 class GenerationResponse(BaseModel):
@@ -94,6 +102,7 @@ class GenerationHistoryItem(BaseModel):
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+    origin: GenerationOriginEnum = GenerationOriginEnum.web
 
 
 class GenerationHistoryPage(BaseModel):
@@ -119,3 +128,4 @@ class GenerationDetailResponse(BaseModel):
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+    origin: GenerationOriginEnum = GenerationOriginEnum.web

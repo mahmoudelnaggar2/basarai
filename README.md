@@ -51,6 +51,8 @@ CLERK_AUTHORIZED_PARTIES=http://localhost:3001,http://localhost:3000
 
 `CLERK_AUTHORIZED_PARTIES` must include the origin the browser actually uses (`http://localhost:3001` under `make up`, `http://localhost:3000` for `npm run dev`, the HTTPS origin in production).
 
+To let Agents such as Claude and Codex connect, also set `MCP_SERVER_URL` to the exact address they will use, such as `http://localhost:3001/mcp`. Leave it empty to keep Agent access off. See [docs/docker.md](docs/docker.md#agent-access-mcp).
+
 Edit **`frontend/.env.local`**:
 
 ```bash
