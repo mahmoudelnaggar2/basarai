@@ -316,7 +316,7 @@ def check_generation(
     Provider may charge again.
     """
     with tool_call("check_generation"):
-        row = generation.get_owned_generation(generation_id, current_user_id())
+        row = generation.check_owned_generation(generation_id, current_user_id())
         outcome = GenerationOutcome(
             generation_id=row["id"],
             status=row["status"],

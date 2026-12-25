@@ -31,6 +31,7 @@ from app.services.generation import (
     GenerationRefusedError,
     ProviderFailedError,
     create_generation,
+    mark_interrupted,
     prepare_generation,
     run_generation,
 )
@@ -213,6 +214,8 @@ async def list_generation_history(
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid provider filter: {provider}")
     if status is not None and status not in _VALID_HISTORY_STATUSES:
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid status filter: {status}")
+
+    await asyncio.to_thread(mark_interrupted, "brand_id", brand_id)
 
     client = get_service_client()
     query = (

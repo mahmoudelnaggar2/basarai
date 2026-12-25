@@ -76,6 +76,11 @@ class FakeQuery:
         self._filters.append(lambda row: row.get(column) in values)
         return self
 
+    def lt(self, column, value):
+        limit = datetime.fromisoformat(value)
+        self._filters.append(lambda row: datetime.fromisoformat(row[column]) < limit)
+        return self
+
     @property
     def not_(self):
         self._negated = True
@@ -211,7 +216,8 @@ class FakeSupabase:
         self.storage = SimpleNamespace(from_=lambda _bucket: FakeBucket(self))
         # True for each call that held up the event loop, and so every request.
         self.calls_on_event_loop = []
-        self._now = datetime(2026, 6, 1, tzinfo=UTC)
+        # The app compares creation times with its own clock, so start from now.
+        self._now = datetime.now(UTC)
 
     def table(self, name):
         return FakeQuery(self, name)

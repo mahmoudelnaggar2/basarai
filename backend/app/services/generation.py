@@ -11,13 +11,20 @@ The web waits for all three. For Agents, start_agent_generation runs the third i
 background (ADR-0002). Steps 1 and 2 block, and so does everything step 3 does
 besides calling the Provider, so all of it runs in threads: on the event loop
 it would freeze every other request.
+
+A restart ends the third step. An Agent's Generation that is still unfinished
+after INTERRUPTED_AFTER is marked as failed when it is checked or its Brand's
+history is listed. From then on it is over: if it was only slow, its late
+outcome is dropped and its image is removed. It is never retried, because the
+Provider may already have charged for it.
 """
 
 import asyncio
 import logging
 import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from app.config import settings
@@ -25,6 +32,7 @@ from app.core.supabase import get_service_client
 from app.core.vault import read_secret
 from app.models.generation import (
     GenerateRequest,
+    GenerationOriginEnum,
     LogoModeEnum,
     ProviderEnum,
 )
@@ -56,6 +64,9 @@ from app.services.watermark import apply_watermark
 logger = logging.getLogger(__name__)
 
 PROVIDER_TIMEOUT_SECONDS = 120.0
+# Well above the Provider's limit plus the time to store the image.
+INTERRUPTED_AFTER = timedelta(minutes=5)
+_UNFINISHED = ("pending", "processing")
 
 
 class GenerationError(ServiceError):
@@ -77,6 +88,13 @@ class ProviderFailedError(GenerationError):
     """The Provider failed. The Generation is saved as failed."""
 
 
+class GenerationOverError(GenerationError):
+    """An Agent's Generation was marked as interrupted, or deleted, while it ran."""
+
+    def __init__(self):
+        super().__init__("GENERATION_OVER", "This Generation is already over.")
+
+
 class GenerationInternalError(GenerationError):
     """Something in Basar failed. The Generation is saved as failed."""
 
@@ -92,6 +110,11 @@ class PreparedGeneration:
     model: str
     platform: PlatformContext
     brand_context: BrandContext | None = field(repr=False)
+    origin: GenerationOriginEnum = GenerationOriginEnum.web
+
+    @property
+    def is_from_agent(self) -> bool:
+        return self.origin is GenerationOriginEnum.agent
 
     @property
     def brand_has_logo(self) -> bool:
@@ -225,12 +248,20 @@ async def run_generation(generation_id: UUID, prepared: PreparedGeneration) -> d
     try:
         row = await _make_image(generation_id, prepared)
     except ProviderError as exc:
-        await asyncio.to_thread(_mark_failed, generation_id, exc.code, exc.user_message)
+        await asyncio.to_thread(
+            _mark_failed, generation_id, prepared, exc.code, exc.user_message
+        )
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s",
             exc.code, generation_id, brand_id,
         )
         raise ProviderFailedError(exc.code, exc.user_message) from exc
+    except GenerationOverError:
+        logger.info(
+            "generate finished too late generation_id=%s brand_id=%s", generation_id, brand_id
+        )
+        await asyncio.to_thread(_remove_unused_image, generation_id, brand_id)
+        raise
     except Exception as exc:
         # Not the message: a database error can quote the row, prompt included.
         logger.error(
@@ -239,8 +270,10 @@ async def run_generation(generation_id: UUID, prepared: PreparedGeneration) -> d
             "".join(traceback.format_tb(exc.__traceback__)),
         )
         await asyncio.to_thread(
-            _mark_failed, generation_id, "INTERNAL_ERROR", "Internal error"
+            _mark_failed, generation_id, prepared, "INTERNAL_ERROR", "Internal error"
         )
+        if prepared.is_from_agent:
+            await asyncio.to_thread(_remove_unused_image, generation_id, brand_id)
         raise GenerationInternalError(
             "INTERNAL_ERROR", "Something went wrong. Please try again."
         ) from exc
@@ -254,6 +287,7 @@ async def run_generation(generation_id: UUID, prepared: PreparedGeneration) -> d
 
 async def start_agent_generation(prepared: PreparedGeneration) -> UUID:
     """Create the Generation and run it in the background. Returns its ID at once."""
+    prepared = replace(prepared, origin=GenerationOriginEnum.agent)
 
     async def create_and_run() -> UUID:
         generation_id = await asyncio.to_thread(create_agent_generation, prepared)
@@ -277,6 +311,81 @@ async def _run_in_background(generation_id: UUID, prepared: PreparedGeneration) 
             "generate outcome not saved generation_id=%s error=%s",
             generation_id, type(exc).__name__,
         )
+
+
+def check_owned_generation(generation_id: UUID, user_id: str) -> dict:
+    """The Generation as it is now, marked as failed if it was interrupted."""
+    row = get_owned_generation(generation_id, user_id)
+    if row["status"] in _UNFINISHED:
+        mark_interrupted("id", generation_id)
+        # Read again: it may have finished, or been deleted, in the meantime.
+        row = get_owned_generation(generation_id, user_id)
+    return row
+
+
+def mark_interrupted(column: Literal["id", "brand_id"], value: UUID) -> None:
+    """Mark one Generation, or a Brand's, as failed if it was interrupted.
+
+    The database decides which ones match as it changes them, so one that has
+    just finished keeps its outcome. If this fails nothing changes, and the next
+    check tries again.
+    """
+    now = datetime.now(UTC)
+    try:
+        rows = (
+            get_service_client()
+            .table("generations")
+            .update(
+                {
+                    "status": "failed",
+                    "error_code": "INTERRUPTED",
+                    "error_message": ERROR_USER_MESSAGES["INTERRUPTED"],
+                    "completed_at": now.isoformat(),
+                }
+            )
+            .eq(column, str(value))
+            .eq("origin", GenerationOriginEnum.agent.value)
+            .in_("status", _UNFINISHED)
+            .lt("created_at", (now - INTERRUPTED_AFTER).isoformat())
+            .execute()
+            .data
+        ) or []
+    except Exception as exc:
+        logger.warning(
+            "interrupted generations not marked %s=%s error=%s", column, value, type(exc).__name__
+        )
+        return
+    for row in rows:
+        logger.info("generate interrupted generation_id=%s brand_id=%s", row["id"], row["brand_id"])
+        # The restart may have come after the image was stored.
+        _remove_unused_image(row["id"], row["brand_id"])
+
+
+def _remove_unused_image(generation_id: UUID | str, brand_id: UUID | str) -> None:
+    """Remove a Generation's stored image, unless the Generation succeeded."""
+    client = get_service_client()
+    try:
+        result = (
+            client.table("generations")
+            .select("status")
+            .eq("id", str(generation_id))
+            .maybe_single()
+            .execute()
+        )
+        if result is not None and result.data and result.data["status"] == "succeeded":
+            return
+        client.storage.from_(settings.STORAGE_BUCKET).remove(
+            [_image_path(brand_id, generation_id)]
+        )
+    except Exception as exc:
+        logger.error(
+            "unused image not removed generation_id=%s brand_id=%s error=%s",
+            generation_id, brand_id, type(exc).__name__,
+        )
+
+
+def _image_path(brand_id: UUID | str, generation_id: UUID | str) -> str:
+    return f"brands/{brand_id}/generations/{generation_id}.png"
 
 
 def get_owned_generation(generation_id: UUID, user_id: str) -> dict:
@@ -395,7 +504,8 @@ async def _make_image(generation_id: UUID, prepared: PreparedGeneration) -> dict
 
 
 def _begin(generation_id: UUID, prepared: PreparedGeneration) -> tuple[str, str]:
-    _save_status(generation_id, {"status": "processing"})
+    if not _save_status(generation_id, prepared, {"status": "processing"}):
+        _stop_if_over(prepared)
 
     full_prompt = compose_full_prompt(
         user_prompt=prepared.request.prompt,
@@ -417,7 +527,7 @@ def _store_image(
             image_bytes, bucket.download(prepared.brand["logo_path"])
         )
 
-    image_path = f"brands/{prepared.brand_id}/generations/{generation_id}.png"
+    image_path = _image_path(prepared.brand_id, generation_id)
     bucket.upload(
         image_path,
         image_bytes,
@@ -469,6 +579,7 @@ def _mark_succeeded(
     now_iso = datetime.now(UTC).isoformat()
     updated_rows = _save_status(
         generation_id,
+        prepared,
         {
             "status": "succeeded",
             "image_path": image_path,
@@ -489,6 +600,7 @@ def _mark_succeeded(
 
     row = updated_rows[0] if updated_rows else None
     if row is None:
+        _stop_if_over(prepared)
         try:
             row = (
                 client.table("generations")
@@ -521,9 +633,18 @@ def _mark_succeeded(
     return row
 
 
-def _mark_failed(generation_id: UUID, code: str, message: str) -> None:
+def _stop_if_over(prepared: PreparedGeneration) -> None:
+    """Called when a change matched no row, which for an Agent's means it is over."""
+    if prepared.is_from_agent:
+        raise GenerationOverError
+
+
+def _mark_failed(
+    generation_id: UUID, prepared: PreparedGeneration, code: str, message: str
+) -> None:
     _save_status(
         generation_id,
+        prepared,
         {
             "status": "failed",
             "error_code": code,
@@ -533,13 +654,17 @@ def _mark_failed(generation_id: UUID, code: str, message: str) -> None:
     )
 
 
-def _save_status(generation_id: UUID, values: dict) -> list[dict]:
-    """The only place a Generation's status changes. Returns the updated rows."""
-    result = (
-        get_service_client()
-        .table("generations")
-        .update(values)
-        .eq("id", str(generation_id))
-        .execute()
+def _save_status(
+    generation_id: UUID, prepared: PreparedGeneration, values: dict
+) -> list[dict]:
+    """Save how a running Generation is doing. Returns the updated rows.
+
+    An Agent's Generation changes only while it is unfinished, so a late outcome
+    can't replace the one from mark_interrupted.
+    """
+    query = (
+        get_service_client().table("generations").update(values).eq("id", str(generation_id))
     )
-    return result.data or []
+    if prepared.is_from_agent:
+        query = query.in_("status", _UNFINISHED)
+    return query.execute().data or []

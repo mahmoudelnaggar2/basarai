@@ -9,6 +9,7 @@ ERROR_USER_MESSAGES: dict[str, str] = {
     "EMPTY_RESPONSE":        "The provider returned no image. Please try again.",
     "PROVIDER_CLIENT_ERROR": "The provider rejected this request. Please try again or adjust your prompt.",
     "PROVIDER_SERVER_ERROR": "The provider service is temporarily unavailable. Please try again.",
+    "INTERRUPTED":           "This Generation was interrupted before it finished. The Provider may have charged for it.",
 }
 
 
