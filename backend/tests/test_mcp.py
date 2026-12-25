@@ -42,7 +42,14 @@ OTHER_TOKEN = "oat_other-token-value"
 
 # Pinned on purpose: a new tool must be added here deliberately, so a delete,
 # Provider Key or admin tool can't slip in unnoticed.
-EXPECTED_TOOLS = ["list_brands", "get_brand", "create_brand", "rename_brand"]
+EXPECTED_TOOLS = [
+    "list_brands",
+    "get_brand",
+    "create_brand",
+    "rename_brand",
+    "get_brand_kit",
+    "update_brand_kit",
+]
 
 
 def clerk_token(subject=CLERK_USER_ID, **overrides):
@@ -189,6 +196,16 @@ def test_the_exact_list_of_tools(agent):
         (
             # It replaces the old name, which MCP counts as destructive.
             "rename_brand",
+            {
+                "readOnlyHint": False,
+                "destructiveHint": True,
+                "idempotentHint": True,
+                "openWorldHint": False,
+            },
+        ),
+        ("get_brand_kit", {"readOnlyHint": True, "openWorldHint": False}),
+        (
+            "update_brand_kit",
             {
                 "readOnlyHint": False,
                 "destructiveHint": True,
@@ -385,10 +402,249 @@ def test_an_invalid_name_changes_nothing(agent, supabase, tool, arguments, name)
     assert supabase.writes == []
 
 
+# --- Brand Kit ----------------------------------------------------------------
+
+EMPTY_ANSWERS = {
+    "tagline": None, "tone": None, "audience": None, "colors": [], "avoid_words": None,
+}
+OLD_ANSWERS = {
+    "tagline": "Old but gold",
+    "tone": "friendly",
+    "audience": "Tea lovers",
+    "colors": ["#112233"],
+    "avoid_words": "cheap",
+}
+
+
+def get_kit(client, brand_id):
+    result = call_tool(client, "get_brand_kit", {"brand_id": brand_id})
+    assert not result["isError"]
+    return result["structuredContent"]
+
+
+def update_kit(client, brand_id, **arguments):
+    result = call_tool(client, "update_brand_kit", {"brand_id": brand_id, **arguments})
+    assert not result["isError"], result
+    return result["structuredContent"]
+
+
+def test_get_brand_kit_returns_what_the_web_returns_and_whats_missing(agent, web):
+    kit = get_kit(agent, OLD_BRAND_ID)
+
+    assert kit["answers"] == OLD_ANSWERS
+    assert kit == {**web.get(f"/brands/{OLD_BRAND_ID}/kit").json(), "missing": []}
+
+
+def test_get_brand_kit_before_there_is_one(agent, supabase):
+    kit = get_kit(agent, NEW_BRAND_ID)
+
+    assert (kit["answers"], kit["status"]) == (EMPTY_ANSWERS, "not_started")
+    assert kit["missing"] == ["tone", "audience", "colors"]
+    assert supabase.writes == []
+
+
+def test_update_changes_only_the_given_answers(agent, web):
+    kit = update_kit(agent, OLD_BRAND_ID, tone="playful", colors=["#abcdef", "#000000"])
+
+    assert kit["answers"] == {**OLD_ANSWERS, "tone": "playful", "colors": ["#ABCDEF", "#000000"]}
+    assert (kit["status"], kit["completed_at"]) == ("complete", "2026-01-02T00:00:00Z")
+    assert kit["summary"] == (
+        "Brand: Old Brand\nTagline: Old but gold\nTone: playful\n"
+        "Audience: Tea lovers\nColors: #ABCDEF, #000000\nAvoid: cheap"
+    )
+    assert kit == {**web.get(f"/brands/{OLD_BRAND_ID}/kit").json(), "missing": []}
+
+
+def test_answers_can_arrive_one_at_a_time(agent):
+    first = update_kit(agent, NEW_BRAND_ID, audience=" Lawyers ")
+    second = update_kit(agent, NEW_BRAND_ID, tone="formal")
+    last = update_kit(agent, NEW_BRAND_ID, colors=["#abcdef"])
+
+    assert (first["status"], first["missing"]) == ("in_progress", ["tone", "colors"])
+    assert (second["status"], second["missing"]) == ("in_progress", ["colors"])
+    assert (last["status"], last["missing"]) == ("complete", [])
+    assert last["completed_at"] is not None
+    assert last["answers"] == {
+        **EMPTY_ANSWERS, "audience": "Lawyers", "tone": "formal", "colors": ["#ABCDEF"],
+    }
+
+
+def test_clearing_is_explicit(agent):
+    kit = update_kit(agent, OLD_BRAND_ID, tagline="New line", clear=["colors", "avoid_words"])
+
+    assert kit["answers"] == {
+        **OLD_ANSWERS, "tagline": "New line", "colors": [], "avoid_words": None,
+    }
+    assert (kit["status"], kit["completed_at"]) == ("in_progress", None)
+    assert kit["missing"] == ["colors"]
+
+
+def test_clearing_everything(agent):
+    kit = update_kit(agent, OLD_BRAND_ID, clear=list(OLD_ANSWERS))
+
+    assert (kit["answers"], kit["status"], kit["summary"]) == (EMPTY_ANSWERS, "not_started", None)
+
+
+def test_null_means_left_out(agent):
+    """Some Agents send null for every argument they don't use."""
+    kit = update_kit(
+        agent, OLD_BRAND_ID, tagline="New line",
+        tone=None, audience=None, colors=None, avoid_words=None, clear=None,
+    )
+
+    assert kit["answers"] == {**OLD_ANSWERS, "tagline": "New line"}
+
+
+def test_an_update_that_changes_nothing_writes_nothing(agent, supabase):
+    before = get_kit(agent, OLD_BRAND_ID)
+
+    assert update_kit(agent, OLD_BRAND_ID, tone="friendly") == before
+    update_kit(agent, NEW_BRAND_ID, clear=["tone"])
+    assert supabase.writes == []
+
+
+BLANK = "Blank. Leave it out to keep the current answer, or name it in clear to remove it"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "problem"),
+    [
+        ({"tagline": "x" * 161}, "tagline: Tagline must be 160 characters or less"),
+        (
+            {"tone": "angry"},
+            "tone: Input should be 'formal', 'casual', 'playful', 'professional' or 'friendly'",
+        ),
+        ({"audience": "x"}, "audience: Audience must be at least 2 characters"),
+        ({"audience": "x" * 501}, "audience: Audience must be 500 characters or less"),
+        (
+            {"colors": ["#112233", "red"]},
+            "colors: Invalid hex color: red. Write colors like #1A2B3C",
+        ),
+        ({"colors": ["#112233"] * 4}, "colors: At most 3 colors are allowed"),
+        ({"avoid_words": "x" * 501}, "avoid_words: Avoid words must be 500 characters or less"),
+        ({"tagline": " "}, f"tagline: {BLANK}"),
+        ({"tone": ""}, f"tone: {BLANK}"),
+        ({"audience": ""}, f"audience: {BLANK}"),
+        ({"colors": []}, f"colors: {BLANK}"),
+        ({"avoid_words": ""}, f"avoid_words: {BLANK}"),
+    ],
+)
+def test_an_invalid_answer_changes_nothing(agent, supabase, arguments, problem):
+    # The valid answer beside it must not be saved either.
+    result = call_tool(
+        agent, "update_brand_kit",
+        {"brand_id": OLD_BRAND_ID, "tagline": "Fine", "audience": "Fine", **arguments},
+    )
+
+    assert tool_error(result) == f"Nothing was done. Fix this and try again: {problem}"
+    assert supabase.writes == []
+
+
+def test_an_unknown_answer_to_clear(agent, supabase):
+    result = call_tool(
+        agent, "update_brand_kit", {"brand_id": OLD_BRAND_ID, "clear": ["everything"]}
+    )
+
+    assert "Input should be 'tagline', 'tone'" in tool_error(result)
+    assert supabase.writes == []
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ({}, "No answers were given, so nothing was done. Give at least one answer, or name one in clear."),
+        ({"clear": []}, "No answers were given, so nothing was done. Give at least one answer, or name one in clear."),
+        (
+            {"tone": "formal", "clear": ["tone"]},
+            "An answer can't be both given and cleared, so nothing was done. Check: tone.",
+        ),
+    ],
+)
+def test_an_update_that_makes_no_sense(agent, supabase, arguments, message):
+    result = call_tool(agent, "update_brand_kit", {"brand_id": OLD_BRAND_ID, **arguments})
+
+    assert tool_error(result) == message
+    assert supabase.writes == []
+
+
+def test_the_input_definition_tells_left_out_from_cleared(agent):
+    schema = published_tool(agent, "update_brand_kit")["inputSchema"]
+
+    assert schema["required"] == ["brand_id"]
+    properties = schema["properties"]
+    assert set(properties) == {"brand_id", *OLD_ANSWERS, "clear"}
+    for answer in OLD_ANSWERS:
+        assert properties[answer]["default"] is None
+        assert "Leave out to keep" in properties[answer]["description"]
+    assert "only when the User asks" in properties["clear"]["description"]
+    assert json.dumps(list(OLD_ANSWERS)) in json.dumps(schema)
+
+
+def test_the_agent_is_told_to_ask_the_user(agent):
+    description = published_tool(agent, "update_brand_kit")["description"]
+
+    assert "Interview the User" in description
+    assert "Never invent answers" in description
+
+
+def interfere(supabase, times, change):
+    """Run `change` just before each of the next writes, like another Agent would."""
+    left = [times]
+
+    def hook():
+        if left[0]:
+            left[0] -= 1
+            supabase.before_write = None
+            change()
+            supabase.before_write = hook
+
+    supabase.before_write = hook
+
+
+def test_simultaneous_updates_keep_each_others_answers(agent, supabase):
+    interfere(supabase, 1, lambda: update_kit(agent, OLD_BRAND_ID, tone="playful", clear=["colors"]))
+
+    kit = update_kit(agent, OLD_BRAND_ID, audience="Coffee lovers")
+
+    assert kit["answers"] == {
+        **OLD_ANSWERS, "tone": "playful", "colors": [], "audience": "Coffee lovers",
+    }
+    assert (kit["status"], kit["missing"]) == ("in_progress", ["colors"])
+    assert "Tone: playful" in kit["summary"]
+    assert kit == get_kit(agent, OLD_BRAND_ID)
+
+
+def test_simultaneous_first_updates_keep_each_others_answers(agent, supabase):
+    interfere(supabase, 1, lambda: update_kit(agent, NEW_BRAND_ID, tone="formal"))
+
+    kit = update_kit(agent, NEW_BRAND_ID, audience="Lawyers")
+
+    assert (kit["answers"]["tone"], kit["answers"]["audience"]) == ("formal", "Lawyers")
+
+
+def test_a_kit_that_never_stops_changing(agent, supabase):
+    def change():
+        supabase.tables["brand_kits"][0]["updated_at"] = supabase.now()
+
+    interfere(supabase, 1000, change)
+
+    result = call_tool(
+        agent, "update_brand_kit", {"brand_id": OLD_BRAND_ID, "audience": "Coffee lovers"}
+    )
+
+    assert tool_error(result) == (
+        "This Brand Kit is being changed somewhere else, so nothing was done. "
+        "Wait a moment, then try again."
+    )
+    assert supabase.tables["brand_kits"][0]["audience"] == "Tea lovers"
+
+
 # Every tool that takes a Brand, with arguments that would otherwise work.
 BRAND_TOOLS = [
     pytest.param("get_brand", {}, id="get_brand"),
     pytest.param("rename_brand", {"name": "Taken Over"}, id="rename_brand"),
+    pytest.param("get_brand_kit", {}, id="get_brand_kit"),
+    pytest.param("update_brand_kit", {"tagline": "Mine now"}, id="update_brand_kit"),
 ]
 
 
@@ -440,10 +696,13 @@ def test_refused_calls_leave_no_user_data_in_any_log(agent, caplog):
     call_tool(agent, "create_brand", {"name": "New Brand"})
     call_tool(agent, "get_brand", {"brand_id": "private-value"})
     call_tool(agent, "get_brand", {"brand_id": OTHER_BRAND_ID})
+    for arguments in ({"colors": ["private-value"]}, {"tagline": "private-value" * 20}, {}):
+        call_tool(agent, "update_brand_kit", {"brand_id": OLD_BRAND_ID, **arguments})
+    call_tool(agent, "update_brand_kit", {"brand_id": OLD_BRAND_ID, "tagline": "private-value"})
 
     logged = [record.getMessage() for record in caplog.records]
     refused = [line for line in logged if "outcome=refused" in line]
-    assert len(refused) == 5
+    assert len(refused) == 8
     assert all("request_id=" in line and "request_id=-" not in line for line in refused)
     for private in ("private-value", "New Brand", USER_ID, TOKEN):
         assert private not in "\n".join(logged)

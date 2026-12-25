@@ -79,6 +79,7 @@ class RequestMiddleware:
 # What the Agent should do about an error, after the message the web also shows.
 _NEXT_STEP = {
     "BRAND_NOT_FOUND": "Use list_brands to see the User's Brands.",
+    "KIT_BUSY": "Wait a moment, then try again.",
     "DUPLICATE_BRAND_NAME": "Ask the User for another name, or suggest one.",
 }
 
