@@ -16,6 +16,7 @@ os.environ["CLERK_SECRET_KEY"] = "test-clerk-secret"
 os.environ["MCP_SERVER_URL"] = "https://basar.example.com/mcp"
 
 from app.core import supabase as supabase_module
+from app.core.auth import User, get_current_user
 from app.main import app
 from tests.fake_supabase import FakeSupabase
 
@@ -23,6 +24,10 @@ USER_ID = "aaaaaaaa-0000-0000-0000-000000000001"
 OTHER_USER_ID = "aaaaaaaa-0000-0000-0000-000000000002"
 CLERK_USER_ID = "user_owner"
 OTHER_CLERK_USER_ID = "user_other"
+OLD_BRAND_ID = "bbbbbbbb-0000-0000-0000-000000000001"
+NEW_BRAND_ID = "bbbbbbbb-0000-0000-0000-000000000002"
+OTHER_BRAND_ID = "bbbbbbbb-0000-0000-0000-000000000003"
+MISSING_BRAND_ID = "bbbbbbbb-0000-0000-0000-00000000dead"
 
 
 def _brand(brand_id, owner, name, created_at, logo_path=None):
@@ -42,6 +47,18 @@ def client():
 
 
 @pytest.fixture
+def signed_in_as(monkeypatch):
+    def sign_in(user_id):
+        monkeypatch.setitem(
+            app.dependency_overrides,
+            get_current_user,
+            lambda: User(id=user_id, email="user@example.com"),
+        )
+
+    return sign_in
+
+
+@pytest.fixture
 def supabase(monkeypatch):
     """Two Users with Brands, behind the client every part of the app shares."""
     fake = FakeSupabase(
@@ -51,13 +68,14 @@ def supabase(monkeypatch):
         ],
         brands=[
             _brand(
-                "brand-old", USER_ID, "Old Brand", "2026-01-01T00:00:00+00:00",
-                logo_path="brands/brand-old/logo.png",
+                OLD_BRAND_ID, USER_ID, "Old Brand", "2026-01-01T00:00:00+00:00",
+                logo_path=f"brands/{OLD_BRAND_ID}/logo.png",
             ),
-            _brand("brand-other", OTHER_USER_ID, "Other Brand", "2026-01-15T00:00:00+00:00"),
-            _brand("brand-new", USER_ID, "New Brand", "2026-02-01T00:00:00+00:00"),
+            _brand(OTHER_BRAND_ID, OTHER_USER_ID, "Other Brand", "2026-01-15T00:00:00+00:00"),
+            _brand(NEW_BRAND_ID, USER_ID, "New Brand", "2026-02-01T00:00:00+00:00"),
         ],
-        brand_kits=[{"brand_id": "brand-old", "status": "complete"}],
+        brand_kits=[{"brand_id": OLD_BRAND_ID, "status": "complete"}],
+        provider_keys=[],
     )
     monkeypatch.setattr(supabase_module, "create_client", lambda *args, **kwargs: fake)
     supabase_module.get_service_client.cache_clear()
