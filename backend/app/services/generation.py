@@ -5,10 +5,16 @@ A Generation is made in three steps, so the slow part can run on its own:
 1. prepare_generation: every check that can refuse the request. Writes nothing.
 2. create_generation: saves the pending Generation and returns its ID.
 3. run_generation: calls the Provider, stores the image and saves the outcome.
+
+The web waits for all three. For Agents, start_generation runs the third in the
+background (ADR-0002). Steps 1 and 2 block, and so does everything step 3 does
+besides calling the Provider, so all of it runs in threads: on the event loop
+it would freeze every other request.
 """
 
 import asyncio
 import logging
+import traceback
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -16,11 +22,21 @@ from uuid import UUID, uuid4
 from app.config import settings
 from app.core.supabase import get_service_client
 from app.core.vault import read_secret
-from app.models.generation import GenerateRequest, LogoModeEnum, ProviderEnum
-from app.services.brands import get_owned_brand
-from app.services.error_mapping import classify_provider_error
+from app.models.generation import (
+    GenerateRequest,
+    GenerationOriginEnum,
+    LogoModeEnum,
+    ProviderEnum,
+)
+from app.services import background
+from app.services.brands import (
+    BrandNotFoundError,
+    get_owned_brand,
+    providers_with_active_key,
+)
+from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
 from app.services.errors import ServiceError
-from app.services.postprocess import resize_to_preset
+from app.services.postprocess import make_preview, resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
@@ -50,6 +66,13 @@ class GenerationRefusedError(GenerationError):
     """The Brand isn't ready for this request. No Generation was created."""
 
 
+class GenerationNotFoundError(GenerationError):
+    """The Generation doesn't exist, or belongs to another User."""
+
+    def __init__(self):
+        super().__init__("GENERATION_NOT_FOUND", "Generation not found")
+
+
 class ProviderFailedError(GenerationError):
     """The Provider failed. The Generation is saved as failed."""
 
@@ -73,6 +96,19 @@ class PreparedGeneration:
     @property
     def brand_has_logo(self) -> bool:
         return bool(self.brand.get("logo_path"))
+
+
+def choose_provider(brand_id: UUID, user_id: str) -> ProviderEnum:
+    """The Provider to use when none was asked for: the only one with an active key."""
+    get_owned_brand(brand_id, user_id)
+    active = sorted(providers_with_active_key(brand_id))
+    if not active:
+        raise GenerationRefusedError("NO_ACTIVE_KEY", "This Brand has no active Provider Key.")
+    if len(active) > 1:
+        raise GenerationRefusedError(
+            "PROVIDER_REQUIRED", f"This Brand can use both {' and '.join(reversed(active))}."
+        )
+    return ProviderEnum(active[0])
 
 
 def prepare_generation(
@@ -107,7 +143,9 @@ def prepare_generation(
     )
 
 
-def create_generation(prepared: PreparedGeneration) -> UUID:
+def create_generation(
+    prepared: PreparedGeneration, origin: GenerationOriginEnum = GenerationOriginEnum.web
+) -> UUID:
     """Save the Generation as pending and return its ID."""
     generation_id = uuid4()
     request = prepared.request
@@ -118,6 +156,9 @@ def create_generation(prepared: PreparedGeneration) -> UUID:
             "brand_id": str(brand_id),
             "status": "pending",
             **_request_columns(prepared),
+            # The database's default is web. Leaving it out there keeps the web
+            # working if this code is deployed before the migration.
+            **({} if origin is GenerationOriginEnum.web else {"origin": origin.value}),
         }
     ).execute()
 
@@ -138,18 +179,22 @@ async def run_generation(generation_id: UUID, prepared: PreparedGeneration) -> d
     try:
         row = await _make_image(generation_id, prepared)
     except ProviderError as exc:
-        _mark_failed(generation_id, exc.code, exc.user_message)
+        await asyncio.to_thread(_mark_failed, generation_id, exc.code, exc.user_message)
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s",
             exc.code, generation_id, brand_id,
         )
         raise ProviderFailedError(exc.code, exc.user_message) from exc
     except Exception as exc:
-        logger.exception(
-            "generate pipeline unexpected error generation_id=%s brand_id=%s",
-            generation_id, brand_id,
+        # Not the message: a database error can quote the row, prompt included.
+        logger.error(
+            "generate pipeline unexpected error generation_id=%s brand_id=%s error=%s\n%s",
+            generation_id, brand_id, type(exc).__name__,
+            "".join(traceback.format_tb(exc.__traceback__)),
         )
-        _mark_failed(generation_id, "INTERNAL_ERROR", "Internal error")
+        await asyncio.to_thread(
+            _mark_failed, generation_id, "INTERNAL_ERROR", "Internal error"
+        )
         raise GenerationInternalError(
             "INTERNAL_ERROR", "Something went wrong. Please try again."
         ) from exc
@@ -159,6 +204,83 @@ async def run_generation(generation_id: UUID, prepared: PreparedGeneration) -> d
         generation_id, brand_id,
     )
     return row
+
+
+async def start_generation(
+    prepared: PreparedGeneration, origin: GenerationOriginEnum
+) -> UUID:
+    """Create the Generation and run it in the background. Returns its ID at once."""
+
+    async def create_and_run() -> UUID:
+        generation_id = await asyncio.to_thread(create_generation, prepared, origin)
+        background.start(
+            _run_in_background(generation_id, prepared), name=f"generation {generation_id}"
+        )
+        return generation_id
+
+    # Shielded, so an Agent that disconnects here can't leave a Generation that
+    # was created but never runs.
+    return await asyncio.shield(background.start(create_and_run(), name="new generation"))
+
+
+async def _run_in_background(generation_id: UUID, prepared: PreparedGeneration) -> None:
+    try:
+        await run_generation(generation_id, prepared)
+    except GenerationError:
+        pass  # Already logged and saved, for check_generation to report.
+    except Exception as exc:
+        logger.error(
+            "generate outcome not saved generation_id=%s error=%s",
+            generation_id, type(exc).__name__,
+        )
+
+
+def get_owned_generation(generation_id: UUID, user_id: str) -> dict:
+    result = (
+        get_service_client()
+        .table("generations")
+        .select("*")
+        .eq("id", str(generation_id))
+        .maybe_single()
+        .execute()
+    )
+    if result is None or result.data is None:
+        raise GenerationNotFoundError
+    try:
+        get_owned_brand(result.data["brand_id"], user_id)
+    except BrandNotFoundError:
+        raise GenerationNotFoundError from None
+    return result.data
+
+
+def failure_reason(row: dict) -> str | None:
+    """Why a Generation failed, in words that are safe to show anyone."""
+    if row["status"] != "failed":
+        return None
+    return ERROR_USER_MESSAGES.get(row["error_code"], "Something went wrong in Basar.")
+
+
+def build_image_url(image_path: str | None) -> str | None:
+    if not image_path:
+        return None
+    return (
+        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
+        f"{settings.STORAGE_BUCKET}/{image_path}"
+    )
+
+
+def load_preview(row: dict) -> bytes | None:
+    """A small JPEG of the image, or None if there isn't one or it can't be made."""
+    if not row.get("image_path"):
+        return None
+    try:
+        bucket = get_service_client().storage.from_(settings.STORAGE_BUCKET)
+        return make_preview(bucket.download(row["image_path"]))
+    except Exception as exc:
+        logger.warning(
+            "preview failed generation_id=%s error=%s", row["id"], type(exc).__name__
+        )
+        return None
 
 
 def _needs_watermark(request: GenerateRequest) -> bool:
@@ -223,10 +345,13 @@ def _request_columns(prepared: PreparedGeneration) -> dict:
 
 
 async def _make_image(generation_id: UUID, prepared: PreparedGeneration) -> dict:
-    client = get_service_client()
-    client.table("generations").update({"status": "processing"}).eq(
-        "id", str(generation_id)
-    ).execute()
+    full_prompt, api_key = await asyncio.to_thread(_begin, generation_id, prepared)
+    result = await _call_provider(prepared, full_prompt, api_key)
+    return await asyncio.to_thread(_store_image, generation_id, prepared, result)
+
+
+def _begin(generation_id: UUID, prepared: PreparedGeneration) -> tuple[str, str]:
+    _save_status(generation_id, {"status": "processing"})
 
     full_prompt = compose_full_prompt(
         user_prompt=prepared.request.prompt,
@@ -235,11 +360,14 @@ async def _make_image(generation_id: UUID, prepared: PreparedGeneration) -> dict
         logo_mode=prepared.request.logo_mode.value,
         brand_has_logo=prepared.brand_has_logo,
     )
-    api_key = read_secret(prepared.provider_key["vault_secret_id"])
-    result = await _call_provider(prepared, full_prompt, api_key)
+    return full_prompt, read_secret(prepared.provider_key["vault_secret_id"])
 
+
+def _store_image(
+    generation_id: UUID, prepared: PreparedGeneration, result: ProviderResult
+) -> dict:
     image_bytes = resize_to_preset(result.image_bytes, prepared.platform.width, prepared.platform.height)
-    bucket = client.storage.from_(settings.STORAGE_BUCKET)
+    bucket = get_service_client().storage.from_(settings.STORAGE_BUCKET)
     if _needs_watermark(prepared.request):
         image_bytes = apply_watermark(
             image_bytes, bucket.download(prepared.brand["logo_path"])
@@ -295,18 +423,14 @@ def _mark_succeeded(
 ) -> dict:
     client = get_service_client()
     now_iso = datetime.now(UTC).isoformat()
-    updated = (
-        client.table("generations")
-        .update(
-            {
-                "status": "succeeded",
-                "image_path": image_path,
-                "provider_request_id": provider_request_id,
-                "completed_at": now_iso,
-            }
-        )
-        .eq("id", str(generation_id))
-        .execute()
+    updated_rows = _save_status(
+        generation_id,
+        {
+            "status": "succeeded",
+            "image_path": image_path,
+            "provider_request_id": provider_request_id,
+            "completed_at": now_iso,
+        },
     )
 
     key_id = prepared.provider_key["id"]
@@ -319,7 +443,7 @@ def _mark_succeeded(
             "Failed to update last_used_at for key %s (non-critical)", key_id
         )
 
-    row = updated.data[0] if updated.data else None
+    row = updated_rows[0] if updated_rows else None
     if row is None:
         try:
             row = (
@@ -354,13 +478,24 @@ def _mark_succeeded(
 
 
 def _mark_failed(generation_id: UUID, code: str, message: str) -> None:
-    client = get_service_client()
-    now = datetime.now(UTC).isoformat()
-    client.table("generations").update(
+    _save_status(
+        generation_id,
         {
             "status": "failed",
             "error_code": code,
             "error_message": (message or "")[:1000],
-            "completed_at": now,
-        }
-    ).eq("id", str(generation_id)).execute()
+            "completed_at": datetime.now(UTC).isoformat(),
+        },
+    )
+
+
+def _save_status(generation_id: UUID, values: dict) -> list[dict]:
+    """The only place a Generation's status changes. Returns the updated rows."""
+    result = (
+        get_service_client()
+        .table("generations")
+        .update(values)
+        .eq("id", str(generation_id))
+        .execute()
+    )
+    return result.data or []

@@ -22,11 +22,13 @@ def configure_logging() -> None:
 
     uvicorn sets up only its own loggers, so INFO lines would be dropped.
     """
-    logger.setLevel(logging.INFO)
-    if not logger.hasHandlers():
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
-        logger.addHandler(handler)
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s:     %(name)s %(message)s"))
+    # A background Generation reports its outcome only in the second one.
+    for source in (logger, logging.getLogger("app.services.generation")):
+        source.setLevel(logging.INFO)
+        if not source.hasHandlers():
+            source.addHandler(handler)
     # Supabase requests carry Clerk user IDs in their URLs, which the HTTP
     # clients log at INFO.
     for name in ("httpx", "httpx2"):
@@ -80,6 +82,8 @@ class RequestMiddleware:
 _NEXT_STEP = {
     "BRAND_NOT_FOUND": "Use list_brands to see the User's Brands.",
     "KIT_BUSY": "Wait a moment, then try again.",
+    "GENERATION_NOT_FOUND": "Use the generation_id that start_generation returned.",
+    "PROVIDER_REQUIRED": "Ask the User which one to use, then give it as provider.",
     "DUPLICATE_BRAND_NAME": "Ask the User for another name, or suggest one.",
 }
 
@@ -89,18 +93,20 @@ def log_refused(name: str) -> None:
 
 
 @contextmanager
-def tool_call(name: str) -> Iterator[None]:
+def tool_call(name: str, next_steps: dict[str, str] | None = None) -> Iterator[None]:
     """Log a tool's outcome, and keep unexpected errors away from the Agent.
 
     A ServiceError raised inside is safe to show, so the Agent gets its message.
+    `next_steps` adds advice, by error code, that depends on this call.
     """
     request_id = request_id_var.get()
     try:
         yield
     except ServiceError as exc:
         log_refused(name)
+        next_step = {**_NEXT_STEP, **(next_steps or {})}.get(exc.code, "")
         message = exc.message.removesuffix(".") + "."
-        raise ToolError(f"{message} {_NEXT_STEP.get(exc.code, '')}".strip()) from None
+        raise ToolError(f"{message} {next_step}".strip()) from None
     except Exception as exc:
         # Only the type: messages from the database can hold a User's data.
         logger.error(

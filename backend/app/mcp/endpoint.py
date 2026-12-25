@@ -67,6 +67,8 @@ class McpEndpoint:
             name="basar",
             title="Basar",
             instructions="Basar makes on-brand social images for the User's Brands.",
+            # Otherwise the SDK shows every library's INFO logs, and ours twice.
+            log_level=None,
             auth=self._auth,
             token_verifier=ClerkTokenVerifier(
                 http, self._clerk_secret_key, self._server_url

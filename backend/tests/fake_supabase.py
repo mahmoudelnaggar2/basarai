@@ -1,5 +1,6 @@
 """An in-memory stand-in for the Supabase client, for tests that go through the app."""
 
+import asyncio
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -12,6 +13,14 @@ ROW_DEFAULTS = {
     "profiles": lambda: {"user_id": str(uuid4())},
     "brands": lambda: {"id": str(uuid4()), "logo_path": None},
     "provider_keys": lambda: {"id": str(uuid4())},
+    "generations": lambda: {
+        "origin": "web",
+        "image_path": None,
+        "provider_request_id": None,
+        "error_code": None,
+        "error_message": None,
+        "completed_at": None,
+    },
 }
 
 # The unique indexes, as (name, the values that must not repeat).
@@ -70,6 +79,7 @@ class FakeQuery:
         return self
 
     def execute(self):
+        self._database.note_call()
         self._database.queries.append((self._operation, self._table))
         if self._table in self._database.broken_tables:
             raise RuntimeError(f"internal detail: {self._table} is broken")
@@ -134,6 +144,22 @@ class FakeQuery:
                 )
 
 
+class FakeBucket:
+    def __init__(self, database):
+        self._database = database
+
+    def upload(self, path, content, options):
+        self._database.note_call()
+        if self._database.before_upload:
+            self._database.before_upload()
+        assert path not in self._database.files, "file already exists"
+        self._database.files[path] = content
+
+    def download(self, path):
+        self._database.note_call()
+        return self._database.files[path]
+
+
 class FakeSupabase:
     def __init__(self, **tables):
         self.tables = tables
@@ -141,16 +167,39 @@ class FakeSupabase:
         self.broken_tables = set()
         self.vault = {}
         self.before_write = None
+        self.files = {}
+        self.before_upload = None
+        self.storage = SimpleNamespace(from_=lambda _bucket: FakeBucket(self))
+        # True for each call that held up the event loop, and so every request.
+        self.calls_on_event_loop = []
         self._now = datetime(2026, 6, 1, tzinfo=UTC)
 
     def table(self, name):
         return FakeQuery(self, name)
 
     def rpc(self, name, params):
-        assert name == "insert_vault_secret"
-        secret_id = str(uuid4())
-        self.vault[secret_id] = params["secret"]
-        return SimpleNamespace(execute=lambda: SimpleNamespace(data=secret_id))
+        def execute():
+            self.note_call()
+            if name == "read_vault_secret":
+                return SimpleNamespace(data=self.vault[params["secret_id"]])
+            assert name == "insert_vault_secret"
+            secret_id = str(uuid4())
+            self.vault[secret_id] = params["secret"]
+            return SimpleNamespace(data=secret_id)
+
+        return SimpleNamespace(execute=execute)
+
+    def note_call(self):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            self.calls_on_event_loop.append(False)
+        else:
+            self.calls_on_event_loop.append(True)
+
+    @property
+    def generations(self):
+        return self.tables["generations"]
 
     def now(self):
         """A clock that never repeats, like the database's updated_at trigger."""

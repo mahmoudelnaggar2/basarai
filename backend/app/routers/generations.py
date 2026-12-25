@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from binascii import Error as BinasciiError
 import json
@@ -24,6 +25,7 @@ from app.routers.errors import error_response as _error_response
 from app.routers.errors import get_brand_or_404 as _get_brand_or_404
 from app.services.brands import BrandNotFoundError
 from app.services.errors import ServiceError
+from app.services.generation import build_image_url as _build_public_image_url
 from app.services.generation import (
     GenerationInternalError,
     GenerationRefusedError,
@@ -88,15 +90,6 @@ def _build_response(row: dict, brand_name: str) -> GenerationResponse:
 HISTORY_PAGE_SIZE = 24
 
 PROMPT_EXCERPT_LENGTH = 120
-
-
-def _build_public_image_url(image_path: str | None) -> str | None:
-    if not image_path:
-        return None
-    return (
-        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
-        f"{settings.STORAGE_BUCKET}/{image_path}"
-    )
 
 
 def _build_prompt_excerpt(prompt: str) -> str:
@@ -194,8 +187,8 @@ async def generate_image(
     current_user: User = Depends(get_current_user),
 ) -> GenerationResponse:
     try:
-        prepared = prepare_generation(brand_id, current_user.id, body)
-        generation_id = create_generation(prepared)
+        prepared = await asyncio.to_thread(prepare_generation, brand_id, current_user.id, body)
+        generation_id = await asyncio.to_thread(create_generation, prepared)
         row = await run_generation(generation_id, prepared)
     except ServiceError as exc:
         raise _to_http_error(exc) from exc

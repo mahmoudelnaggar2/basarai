@@ -4,7 +4,6 @@ Real MCP requests go through the FastAPI app. Only Clerk's token check (at the
 HTTP level) and Supabase are faked.
 """
 
-import functools
 import json
 import logging
 import os
@@ -33,13 +32,19 @@ from tests.conftest import (
     OTHER_CLERK_USER_ID,
     USER_ID,
 )
+from tests.mcp_client import (
+    MCP_URL,
+    OTHER_TOKEN,
+    TOKEN,
+    call_tool,
+    clerk_token,
+    published_tool,
+    send,
+    tool_error,
+)
 
-MCP_URL = "https://basar.example.com/mcp"
 METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
 METADATA_URL = f"https://basar.example.com{METADATA_PATH}"
-TOKEN = "oat_owner-token-value"
-OTHER_TOKEN = "oat_other-token-value"
-
 # Pinned on purpose: a new tool must be added here deliberately, so a delete,
 # Provider Key or admin tool can't slip in unnoticed.
 EXPECTED_TOOLS = [
@@ -49,101 +54,9 @@ EXPECTED_TOOLS = [
     "rename_brand",
     "get_brand_kit",
     "update_brand_kit",
+    "start_generation",
+    "check_generation",
 ]
-
-
-def clerk_token(subject=CLERK_USER_ID, **overrides):
-    """What Clerk's Backend API returns for a valid opaque OAuth access token."""
-    now = int(time.time())
-    return {
-        "object": "clerk_idp_oauth_access_token",
-        "id": "oat_0ef5a7a33d87ed87ee7954c845d80450",
-        "client_id": "https://claude.example.com/client.json",
-        "subject": subject,
-        "scopes": ["profile"],
-        "aud": [MCP_URL],
-        "revoked": False,
-        "revocation_reason": None,
-        "expired": False,
-        "expiration": now + 3600,
-        "created_at": now,
-        "updated_at": now,
-        **overrides,
-    }
-
-
-class FakeClerk:
-    def __init__(self):
-        self.requests = []
-        self.tokens = {
-            TOKEN: clerk_token(),
-            OTHER_TOKEN: clerk_token(subject=OTHER_CLERK_USER_ID),
-        }
-        self.failure = None
-
-    def handle(self, request):
-        self.requests.append(request)
-        assert request.method == "POST"
-        assert str(request.url) == (
-            "https://api.clerk.com/v1/oauth_applications/access_tokens/verify"
-        )
-        assert request.headers["authorization"] == "Bearer test-clerk-secret"
-        if isinstance(self.failure, Exception):
-            raise self.failure
-        if self.failure is not None:
-            return self.failure
-        token = self.tokens.get(json.loads(request.content)["access_token"])
-        if token is None:
-            return httpx.Response(404, json={"errors": [{"code": "resource_not_found"}]})
-        return httpx.Response(200, json=token)
-
-
-@pytest.fixture
-def clerk(monkeypatch):
-    fake = FakeClerk()
-    transport = httpx.MockTransport(fake.handle)
-    monkeypatch.setattr(
-        httpx, "AsyncClient", functools.partial(httpx.AsyncClient, transport=transport)
-    )
-    return fake
-
-
-@pytest.fixture
-def agent(clerk, supabase):
-    """The app as Next.js reaches it: started up, on the internal address."""
-    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
-        yield client
-
-
-def send(client, method, params=None, token=TOKEN, headers=None):
-    return client.post(
-        "/mcp",
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
-        headers={
-            "Accept": "application/json, text/event-stream",
-            **({"Authorization": f"Bearer {token}"} if token is not None else {}),
-            **(headers or {}),
-        },
-    )
-
-
-def call_tool(client, name, arguments=None, token=TOKEN):
-    response = send(client, "tools/call", {"name": name, "arguments": arguments or {}}, token)
-    assert response.status_code == 200, response.text
-    return response.json()["result"]
-
-
-def tool_error(result):
-    """The text the Agent reads after a refused call."""
-    assert result["isError"]
-    [content] = result["content"]
-    assert "structuredContent" not in result
-    return content["text"].removeprefix("Error executing tool ").partition(": ")[2]
-
-
-def published_tool(client, name):
-    tools = send(client, "tools/list").json()["result"]["tools"]
-    return next(tool for tool in tools if tool["name"] == name)
 
 
 def assert_sign_in_required(response):
@@ -213,6 +126,16 @@ def test_the_exact_list_of_tools(agent):
                 "openWorldHint": False,
             },
         ),
+        (
+            "start_generation",
+            {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "idempotentHint": False,
+                "openWorldHint": True,
+            },
+        ),
+        ("check_generation", {"readOnlyHint": True, "openWorldHint": False}),
     ],
 )
 def test_tools_say_what_they_can_change(agent, name, expected):
@@ -296,13 +219,6 @@ def test_a_failing_tool_hides_internal_details(agent, supabase):
 
 
 # --- Get, create and rename a Brand ------------------------------------------
-
-
-@pytest.fixture
-def web(agent, signed_in_as):
-    """The web app, signed in as the User who connected the Agent."""
-    signed_in_as(USER_ID)
-    return agent
 
 
 def provider_key(brand_id, provider, is_active):
@@ -645,6 +561,11 @@ BRAND_TOOLS = [
     pytest.param("rename_brand", {"name": "Taken Over"}, id="rename_brand"),
     pytest.param("get_brand_kit", {}, id="get_brand_kit"),
     pytest.param("update_brand_kit", {"tagline": "Mine now"}, id="update_brand_kit"),
+    pytest.param(
+        "start_generation",
+        {"prompt": "A red bike", "platform_preset": "instagram_post", "logo_mode": "watermark"},
+        id="start_generation",
+    ),
 ]
 
 

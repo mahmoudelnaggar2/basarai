@@ -60,3 +60,12 @@ def frontend_presets() -> set[str]:
 def test_migrations_define_every_offered_preset(offered_presets):
     missing = offered_presets() - migration_presets()
     assert not missing, f"Not in platform_preset_t: {sorted(missing)}"
+
+
+def test_existing_generations_and_the_web_have_the_web_origin():
+    sql = _SQL_COMMENT.sub(
+        "", (MIGRATIONS_DIR / "00018_add_generation_origin.sql").read_text(encoding="utf-8")
+    )
+
+    assert re.search(r"ENUM \('web', 'agent'\)", sql)
+    assert re.search(r"ADD COLUMN origin generation_origin_t NOT NULL DEFAULT 'web'", sql)

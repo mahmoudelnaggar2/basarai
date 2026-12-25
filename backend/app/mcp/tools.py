@@ -1,16 +1,28 @@
 """The tools Agents can use. Each one shares its logic with the web endpoints."""
 
+import asyncio
+import base64
+from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from mcp.server import MCPServer
-from mcp_types import ToolAnnotations
+from mcp_types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel, BeforeValidator, Field
 
+from app.config import settings
 from app.mcp.auth import current_user_id
 from app.mcp.requests import tool_call
 from app.models.brand import BrandListItem, BrandName, BrandResponse
-from app.models.generation import ProviderEnum
+from app.models.generation import (
+    GenerateRequest,
+    GenerationOriginEnum,
+    GenerationStatusEnum,
+    LogoModeEnum,
+    PlatformPresetEnum,
+    Prompt,
+    ProviderEnum,
+)
 from app.models.kit import (
     Audience,
     AvoidWords,
@@ -20,20 +32,30 @@ from app.models.kit import (
     Tagline,
     ToneEnum,
 )
-from app.services import brands, kits
+from app.services import brands, generation, kits
 from app.services.errors import ServiceError
 from app.services.kit_summary import missing_answers
 
 
-def _parse_brand_id(value: object) -> UUID:
-    try:
-        return UUID(value)
-    except (ValueError, TypeError, AttributeError):
-        raise ValueError("Not a Brand ID. Use list_brands to find it") from None
+def _id_parser(problem: str) -> BeforeValidator:
+    def parse(value: object) -> UUID:
+        try:
+            return UUID(value)
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError(problem) from None
+
+    return BeforeValidator(parse)
 
 
 BrandId = Annotated[
-    UUID, BeforeValidator(_parse_brand_id), Field(description="The Brand's ID, from list_brands.")
+    UUID,
+    _id_parser("Not a Brand ID. Use list_brands to find it"),
+    Field(description="The Brand's ID, from list_brands."),
+]
+GenerationId = Annotated[
+    UUID,
+    _id_parser("Not a Generation ID. Use the one start_generation returned"),
+    Field(description="The generation_id that start_generation returned."),
 ]
 NewBrandName = Annotated[
     BrandName,
@@ -81,6 +103,22 @@ def _kit_details(kit: KitResponse) -> KitDetails:
         **kit.model_dump(),
         missing=missing_answers(answers.tone, answers.audience, answers.colors),
     )
+
+
+class GenerationState(BaseModel):
+    generation_id: str
+    status: GenerationStatusEnum
+    provider: ProviderEnum
+    platform_preset: PlatformPresetEnum
+    width: int
+    height: int
+
+
+class GenerationOutcome(GenerationState):
+    image_url: str | None
+    failure_reason: str | None
+    created_at: datetime
+    completed_at: datetime | None
 
 
 def list_brands() -> BrandList:
@@ -198,6 +236,113 @@ def update_brand_kit(
         return _kit_details(kits.change_answers(brand_id, current_user_id(), changes))
 
 
+async def start_generation(
+    brand_id: BrandId,
+    prompt: Annotated[
+        Prompt,
+        Field(
+            description="What the image should show. Basar adds the Brand Kit and the "
+            "platform's size itself."
+        ),
+    ],
+    platform_preset: Annotated[
+        PlatformPresetEnum, Field(description="Where the image will be used, which sets its size.")
+    ],
+    logo_mode: Annotated[
+        LogoModeEnum,
+        Field(
+            description="none: no logo. prompt: the Provider is asked to draw the logo in. "
+            "watermark: the uploaded logo is placed in a corner. both: prompt and watermark. "
+            "watermark and both need an uploaded logo."
+        ),
+    ] = LogoModeEnum.none,
+    provider: Annotated[
+        ProviderEnum | None,
+        Field(description="Leave out unless the User chose one, or this tool said to ask."),
+    ] = None,
+) -> GenerationState:
+    """Start making one image for a Brand. Returns a generation_id straight away.
+
+    The image takes up to two minutes. Get it with check_generation. It keeps
+    going if you disconnect, and each call may cost the User money, so never
+    call this again for an image that is still being made.
+
+    If the User hasn't said where the image will be used, ask the User which
+    platform it is for. Never guess the preset. Never ask for a Provider Key:
+    the User adds keys in Basar.
+    """
+    brand_page = f"{settings.MCP_SERVER_URL.removesuffix('/mcp')}/{brand_id}"
+    next_steps = {
+        "NO_ACTIVE_KEY": (
+            f"Send the User to {brand_page}/keys to add one. Never ask for the key itself."
+        ),
+        "LOGO_REQUIRED": (
+            f"The User can do that at {brand_page}/settings, or you can use logo_mode none."
+        ),
+    }
+    with tool_call("start_generation", next_steps):
+        user_id = current_user_id()
+
+        def check_everything() -> generation.PreparedGeneration:
+            request = GenerateRequest(
+                prompt=prompt,
+                provider=provider or generation.choose_provider(brand_id, user_id),
+                platform_preset=platform_preset,
+                logo_mode=logo_mode,
+            )
+            return generation.prepare_generation(brand_id, user_id, request)
+
+        prepared = await asyncio.to_thread(check_everything)
+        generation_id = await generation.start_generation(prepared, GenerationOriginEnum.agent)
+        return GenerationState(
+            generation_id=str(generation_id),
+            status=GenerationStatusEnum.pending,
+            provider=prepared.request.provider,
+            platform_preset=platform_preset,
+            width=prepared.platform.width,
+            height=prepared.platform.height,
+        )
+
+
+def check_generation(
+    generation_id: GenerationId,
+) -> Annotated[CallToolResult, GenerationOutcome]:
+    """See whether an image is ready, and get it.
+
+    While the status is pending or processing, wait about 20 seconds before you
+    check again. Once it has succeeded you get image_url, the full-size PNG to
+    give the User, and usually a small preview for you to look at. If it failed,
+    tell the User the failure_reason, and ask before starting another: the
+    Provider may charge again.
+    """
+    with tool_call("check_generation"):
+        row = generation.get_owned_generation(generation_id, current_user_id())
+        outcome = GenerationOutcome(
+            generation_id=row["id"],
+            status=row["status"],
+            provider=row["provider"],
+            platform_preset=row["platform_preset"],
+            width=row["width"],
+            height=row["height"],
+            image_url=generation.build_image_url(row["image_path"]),
+            failure_reason=generation.failure_reason(row),
+            created_at=row["created_at"],
+            completed_at=row["completed_at"],
+        )
+        content = [TextContent(type="text", text=outcome.model_dump_json(indent=2))]
+        if preview := generation.load_preview(row):
+            content.append(
+                ImageContent(
+                    type="image",
+                    data=base64.b64encode(preview).decode(),
+                    mime_type="image/jpeg",
+                )
+            )
+        return CallToolResult(
+            content=content, structured_content=outcome.model_dump(mode="json")
+        )
+
+
 def register_tools(server: MCPServer) -> None:
     reads = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     adds = ToolAnnotations(
@@ -205,6 +350,12 @@ def register_tools(server: MCPServer) -> None:
         destructive_hint=False,
         idempotent_hint=False,
         open_world_hint=False,
+    )
+    asks_a_provider = ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=True,
     )
     # Destructive in MCP's sense: it replaces what was there.
     replaces = ToolAnnotations(
@@ -219,3 +370,5 @@ def register_tools(server: MCPServer) -> None:
     server.tool(title="Rename Brand", annotations=replaces)(rename_brand)
     server.tool(title="Get Brand Kit", annotations=reads)(get_brand_kit)
     server.tool(title="Update Brand Kit", annotations=replaces)(update_brand_kit)
+    server.tool(title="Start Generation", annotations=asks_a_provider)(start_generation)
+    server.tool(title="Check Generation", annotations=reads)(check_generation)

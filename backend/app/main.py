@@ -9,6 +9,10 @@ from fastapi.responses import JSONResponse
 from app.config import settings
 from app.mcp.endpoint import McpEndpoint
 from app.routers import admin, brands, generations, health, keys, kit, me
+from app.services import background
+
+# Shorter than the 10 seconds Docker gives a container to stop.
+SHUTDOWN_GRACE_SECONDS = 5
 
 # Without MCP_SERVER_URL, /mcp doesn't exist and the web app runs as usual.
 mcp_endpoint = (
@@ -24,11 +28,14 @@ mcp_endpoint = (
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    if mcp_endpoint is None:
-        yield
-        return
-    async with mcp_endpoint.run():
-        yield
+    try:
+        if mcp_endpoint is None:
+            yield
+        else:
+            async with mcp_endpoint.run():
+                yield
+    finally:
+        await background.finish_or_stop(SHUTDOWN_GRACE_SECONDS)
 
 
 app = FastAPI(

@@ -1,5 +1,7 @@
+import functools
 import os
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -92,8 +94,35 @@ def supabase(monkeypatch):
             }
         ],
         provider_keys=[],
+        generations=[],
     )
     monkeypatch.setattr(supabase_module, "create_client", lambda *args, **kwargs: fake)
     supabase_module.get_service_client.cache_clear()
     yield fake
     supabase_module.get_service_client.cache_clear()
+
+
+@pytest.fixture
+def clerk(monkeypatch):
+    from tests.mcp_client import FakeClerk
+
+    fake = FakeClerk()
+    transport = httpx.MockTransport(fake.handle)
+    monkeypatch.setattr(
+        httpx, "AsyncClient", functools.partial(httpx.AsyncClient, transport=transport)
+    )
+    return fake
+
+
+@pytest.fixture
+def agent(clerk, supabase):
+    """The app as Next.js reaches it: started up, on the internal address."""
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        yield client
+
+
+@pytest.fixture
+def web(agent, signed_in_as):
+    """The web app, signed in as the User who connected the Agent."""
+    signed_in_as(USER_ID)
+    return agent
