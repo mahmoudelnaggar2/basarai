@@ -1,6 +1,5 @@
 import io
 import logging
-from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
@@ -19,6 +18,7 @@ from app.models.brand import (
     LogoUploadResponse,
     UpdateBrandRequest,
 )
+from app.services import brands
 
 logger = logging.getLogger(__name__)
 
@@ -47,15 +47,6 @@ def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
     return result.data
 
 
-def _build_logo_url(logo_path: str | None, updated_at: str | None = None) -> str | None:
-    if logo_path is None:
-        return None
-    logo_url = f"{settings.SUPABASE_URL}/storage/v1/object/public/{settings.STORAGE_BUCKET}/{logo_path}"
-    if updated_at:
-        return f"{logo_url}?{urlencode({'v': updated_at})}"
-    return logo_url
-
-
 def _get_kit_status(brand_id: str) -> str:
     client = get_service_client()
     result = (
@@ -74,7 +65,7 @@ def _brand_response(row: dict, kit_status: str) -> BrandResponse:
     return BrandResponse(
         id=row["id"],
         name=row["name"],
-        logo_url=_build_logo_url(row.get("logo_path"), row.get("updated_at")),
+        logo_url=brands.build_logo_url(row.get("logo_path"), row.get("updated_at")),
         kit_status=kit_status,
         created_at=row["created_at"],
         updated_at=row["updated_at"],
@@ -106,38 +97,7 @@ async def create_brand(
 
 @router.get("", response_model=list[BrandListItem])
 async def list_brands(current_user: User = Depends(get_current_user)):
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("owner_user_id", current_user.id)
-        .order("created_at", desc=True)
-        .execute()
-    )
-    brand_ids = [row["id"] for row in result.data or []]
-    kit_statuses: dict[str, str] = {}
-    if brand_ids:
-        kit_result = (
-            client.table("brand_kits")
-            .select("brand_id, status")
-            .in_("brand_id", brand_ids)
-            .execute()
-        )
-        kit_statuses = {k["brand_id"]: k["status"] for k in kit_result.data or []}
-
-    items = []
-    for row in result.data or []:
-        kit_status = kit_statuses.get(row["id"], "not_started")
-        items.append(
-            BrandListItem(
-                id=row["id"],
-                name=row["name"],
-                logo_url=_build_logo_url(row.get("logo_path"), row.get("updated_at")),
-                kit_status=kit_status,
-                created_at=row["created_at"],
-            )
-        )
-    return items
+    return brands.list_brands(current_user.id)
 
 
 @router.get("/{brand_id}", response_model=BrandResponse)
@@ -297,7 +257,7 @@ async def upload_logo(
 
     updated_row = update_result.data[0]
     return LogoUploadResponse(
-        logo_url=_build_logo_url(storage_path, updated_row.get("updated_at"))
+        logo_url=brands.build_logo_url(storage_path, updated_row.get("updated_at"))
     )
 
 
