@@ -21,7 +21,19 @@ const nextConfig = {
   async rewrites() {
     return {
       beforeFiles: [],
-      afterFiles: [],
+      afterFiles: [
+        // Not in fallback: the /[brandId] page would catch /mcp first.
+        // The MCP server, and the metadata that tells Agents where to sign in.
+        {
+          source: '/mcp',
+          destination: 'http://127.0.0.1:8000/mcp',
+        },
+        {
+          source: '/.well-known/oauth-protected-resource/:path*',
+          destination:
+            'http://127.0.0.1:8000/.well-known/oauth-protected-resource/:path*',
+        },
+      ],
       fallback: [
         {
           // Build-time destination. Standalone does not re-read next.config at
