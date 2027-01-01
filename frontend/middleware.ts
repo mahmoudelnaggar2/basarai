@@ -19,8 +19,11 @@ export default clerkMiddleware(async (auth, req) => {
   if (!isPublic(req)) await auth.protect()
 })
 
+// /mcp and its OAuth resource metadata are for Agents, not browsers. FastAPI
+// checks their tokens, so this middleware skips them completely: Agents need
+// the backend's 401, never a login redirect or a Clerk handshake.
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!mcp$|\\.well-known/oauth-protected-resource(?:/|$)|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }

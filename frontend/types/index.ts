@@ -146,6 +146,7 @@ export interface GenerationResponse {
 }
 
 export type GenerationHistoryStatus = 'succeeded' | 'failed'
+export type GenerationOrigin = 'web' | 'agent'
 
 export interface GenerationHistoryItem {
   id: string
@@ -161,6 +162,7 @@ export interface GenerationHistoryItem {
   error_message: string | null
   created_at: string
   completed_at: string | null
+  origin: GenerationOrigin
 }
 
 export interface GenerationHistoryPage {
@@ -171,6 +173,7 @@ export interface GenerationHistoryPage {
 
 export interface GenerationDetail extends GenerationResponse {
   provider_request_id: string | null
+  origin: GenerationOrigin
 }
 
 export interface GenerationStatusBreakdown {
