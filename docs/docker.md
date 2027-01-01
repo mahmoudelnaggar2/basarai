@@ -57,14 +57,26 @@ The application is available at `http://localhost:3001`.
 |----------|----------|---------|-------------|
 | `SUPABASE_URL` | Yes | — | Supabase project URL (DB, storage, vault) |
 | `SUPABASE_SECRET_KEY` | Yes | — | Server-side Supabase key (bypasses RLS) |
-| `CLERK_SECRET_KEY` | Yes | — | Clerk secret key (Next.js server) |
+| `CLERK_SECRET_KEY` | Yes | — | Clerk secret key (Next.js server, and Agent token checks in the backend) |
 | `CLERK_ISSUER` | Yes | — | Clerk Frontend API host as `https://…` (JWKS is `{CLERK_ISSUER}/.well-known/jwks.json`) |
 | `CLERK_AUTHORIZED_PARTIES` | Yes | — | Comma-separated browser origins allowed as JWT `azp` |
+| `MCP_SERVER_URL` | No | (empty) | Exact public address of the MCP server, such as `https://basar.example.com/mcp`. Empty turns Agent access off |
+| `AGENT_DAILY_GENERATION_LIMIT` | No | `50` | How many Generations each User's Agents can start in any 24 hours. `0` stops Agents from generating |
 | `STORAGE_BUCKET` | No | `brand-assets` | Storage bucket name |
 | `ADMIN_EMAILS` | No | (empty) | Comma-separated operator emails |
 | `CORS_ORIGINS` | No | `http://localhost:3001,...` | Comma-separated allowed origins (must match the host port you expose) |
 
 **Security**: Never commit runtime secrets to version control. Use environment files or secret management systems.
+
+### Agent Access (MCP)
+
+Set `MCP_SERVER_URL` to let Agents such as Claude and Codex connect. It must be the exact address Users give their Agent: HTTPS (only localhost may use `http`), a lowercase host, no default port, and ending in `/mcp`. Clerk puts this address in each token's audience, and the backend refuses tokens that don't match it exactly. A malformed address stops the backend at startup.
+
+Next.js forwards `/mcp` and `/.well-known/oauth-protected-resource/mcp` to the backend. The Clerk instance must issue opaque OAuth access tokens and have **Include Audience** turned on. See [ADR-0001](adr/0001-check-agent-tokens-with-clerk.md) for why tokens are checked on every request.
+
+Each User can also turn off all their own Agents on the Account page. Their next request is refused with a 403. This needs migration `00020`; until it has run, every Agent is refused with a 503. See [ADR-0003](adr/0003-let-users-turn-off-agent-access-in-basar.md).
+
+`AGENT_DAILY_GENERATION_LIMIT` caps how many Generations a User's Agents can start in any rolling 24 hours, across all their Brands. Failed Generations count, and deleting a Generation or Brand frees nothing. Generations made on the web neither count nor are blocked. It must be a whole number from 0 to 100000, or the backend won't start.
 
 ## Verify
 
@@ -135,6 +147,8 @@ docker push your-registry.com/basarai:latest
    - `CLERK_SECRET_KEY`
    - `CLERK_ISSUER`
    - `CLERK_AUTHORIZED_PARTIES` (include the HTTPS origin the browser uses)
+   - `MCP_SERVER_URL` (optional, turns on Agent access)
+   - `AGENT_DAILY_GENERATION_LIMIT` (optional)
    - `STORAGE_BUCKET` (optional)
    - `ADMIN_EMAILS` (optional)
 5. Configure health check:

@@ -16,6 +16,15 @@ def _openai_size(width: int, height: int) -> str:
     return "1536x1024" if width > height else "1024x1536"
 
 
+def _error_code(response: httpx.Response) -> str | None:
+    """OpenAI's name for the error. Its message can quote the prompt or the key."""
+    try:
+        code = response.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if isinstance(code, str) else None
+
+
 async def openai_generate(
     *,
     api_key: str,
@@ -38,10 +47,10 @@ async def openai_generate(
         )
         if response.status_code >= 400:
             logger.error(
-                "openai_generate http error: status=%s request_id=%s body=%s",
+                "openai_generate http error: status=%s request_id=%s code=%s",
                 response.status_code,
                 response.headers.get("x-request-id"),
-                response.text[:1000],
+                _error_code(response),
             )
         response.raise_for_status()
         data = response.json()

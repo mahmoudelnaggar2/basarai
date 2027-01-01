@@ -2,6 +2,8 @@ import io
 
 from PIL import Image
 
+PREVIEW_MAX_PIXELS = 512
+
 
 def resize_to_preset(
     image_bytes: bytes, target_width: int, target_height: int
@@ -22,4 +24,19 @@ def resize_to_preset(
 
     out = io.BytesIO()
     image.save(out, format="PNG")
+    return out.getvalue()
+
+
+def make_preview(image_bytes: bytes) -> bytes:
+    """A small JPEG of the image, for an Agent to look at."""
+    image = Image.open(io.BytesIO(image_bytes))
+    image.thumbnail((PREVIEW_MAX_PIXELS, PREVIEW_MAX_PIXELS))
+    if image.has_transparency_data:
+        # JPEG has no transparency, and would turn it black.
+        image = image.convert("RGBA")
+        background = Image.new("RGBA", image.size, "white")
+        image = Image.alpha_composite(background, image)
+
+    out = io.BytesIO()
+    image.convert("RGB").save(out, format="JPEG", quality=80)
     return out.getvalue()

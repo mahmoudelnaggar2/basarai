@@ -8,6 +8,13 @@ export interface Profile {
   updated_at: string
 }
 
+export interface AgentAccess {
+  /** Null while agent access is off for everyone. */
+  server_url: string | null
+  /** The user's own switch for all their agents. */
+  enabled: boolean
+}
+
 export interface UpdateProfileRequest {
   full_name?: string | null
   avatar_url?: string | null
@@ -146,6 +153,7 @@ export interface GenerationResponse {
 }
 
 export type GenerationHistoryStatus = 'succeeded' | 'failed'
+export type GenerationOrigin = 'web' | 'agent'
 
 export interface GenerationHistoryItem {
   id: string
@@ -161,6 +169,7 @@ export interface GenerationHistoryItem {
   error_message: string | null
   created_at: string
   completed_at: string | null
+  origin: GenerationOrigin
 }
 
 export interface GenerationHistoryPage {
@@ -171,6 +180,7 @@ export interface GenerationHistoryPage {
 
 export interface GenerationDetail extends GenerationResponse {
   provider_request_id: string | null
+  origin: GenerationOrigin
 }
 
 export interface GenerationStatusBreakdown {
