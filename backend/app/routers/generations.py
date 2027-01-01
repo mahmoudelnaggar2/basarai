@@ -1,9 +1,10 @@
+import asyncio
 import base64
 from binascii import Error as BinasciiError
 import json
 import logging
 from datetime import datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from storage3.exceptions import StorageException
@@ -20,14 +21,17 @@ from app.models.generation import (
     GenerationResponse,
     ProviderEnum,
 )
+from app.routers.errors import error_response as _error_response
+from app.routers.errors import get_brand_or_404 as _get_brand_or_404
+from app.services.brands import BrandNotFoundError
+from app.services.errors import ServiceError
+from app.services.generation import build_image_url as _build_public_image_url
 from app.services.generation import (
-    BrandNotFoundError,
-    GenerationError,
     GenerationInternalError,
     GenerationRefusedError,
     ProviderFailedError,
     create_generation,
-    get_owned_brand,
+    mark_interrupted,
     prepare_generation,
     run_generation,
 )
@@ -38,20 +42,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/brands/{brand_id}", tags=["generations"])
 
 
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={
-            "error": {
-                "code": code,
-                "message": message,
-                "request_id": str(uuid4()),
-            }
-        },
-    )
-
-
-_STATUS_FOR_ERROR: dict[type[GenerationError], int] = {
+_STATUS_FOR_ERROR: dict[type[ServiceError], int] = {
     BrandNotFoundError: 404,
     GenerationRefusedError: 400,
     ProviderFailedError: 502,
@@ -59,15 +50,8 @@ _STATUS_FOR_ERROR: dict[type[GenerationError], int] = {
 }
 
 
-def _to_http_error(error: GenerationError) -> HTTPException:
+def _to_http_error(error: ServiceError) -> HTTPException:
     return _error_response(_STATUS_FOR_ERROR[type(error)], error.code, error.message)
-
-
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    try:
-        return get_owned_brand(brand_id, user_id)
-    except BrandNotFoundError as exc:
-        raise _to_http_error(exc) from exc
 
 
 def _derive_download_filename(image_url: str | None, row: dict, brand_name: str) -> str | None:
@@ -107,15 +91,6 @@ def _build_response(row: dict, brand_name: str) -> GenerationResponse:
 HISTORY_PAGE_SIZE = 24
 
 PROMPT_EXCERPT_LENGTH = 120
-
-
-def _build_public_image_url(image_path: str | None) -> str | None:
-    if not image_path:
-        return None
-    return (
-        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
-        f"{settings.STORAGE_BUCKET}/{image_path}"
-    )
 
 
 def _build_prompt_excerpt(prompt: str) -> str:
@@ -213,10 +188,10 @@ async def generate_image(
     current_user: User = Depends(get_current_user),
 ) -> GenerationResponse:
     try:
-        prepared = prepare_generation(brand_id, current_user.id, body)
-        generation_id = create_generation(prepared)
+        prepared = await asyncio.to_thread(prepare_generation, brand_id, current_user.id, body)
+        generation_id = await asyncio.to_thread(create_generation, prepared)
         row = await run_generation(generation_id, prepared)
-    except GenerationError as exc:
+    except ServiceError as exc:
         raise _to_http_error(exc) from exc
     return _build_response(row, prepared.brand["name"])
 
@@ -239,6 +214,8 @@ async def list_generation_history(
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid provider filter: {provider}")
     if status is not None and status not in _VALID_HISTORY_STATUSES:
         raise _error_response(400, "VALIDATION_ERROR", f"Invalid status filter: {status}")
+
+    await asyncio.to_thread(mark_interrupted, "brand_id", brand_id)
 
     client = get_service_client()
     query = (
