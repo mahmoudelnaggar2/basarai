@@ -14,6 +14,10 @@ class ProfileResponse(BaseModel):
     updated_at: datetime
 
 
+class AgentAccessResponse(BaseModel):
+    server_url: str | None  # None while Agent access is off
+
+
 class UpdateProfileRequest(BaseModel):
     full_name: Optional[str] = None
     avatar_url: Optional[str] = None

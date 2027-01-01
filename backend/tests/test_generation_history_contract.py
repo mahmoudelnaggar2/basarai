@@ -19,9 +19,8 @@ from app.routers.generations import (  # noqa: E402
     _build_history_item,
     _build_prompt_excerpt,
     _build_public_image_url,
-    _decode_cursor,
-    _encode_cursor,
 )
+from app.services.history import InvalidCursorError, decode_cursor, encode_cursor
 
 
 @pytest.mark.parametrize(
@@ -72,7 +71,7 @@ def test_public_image_url_from_path(image_path, expected):
 def test_cursor_round_trip_preserves_values():
     created_at = "2026-06-07T12:30:00Z"
     row_id = "00000000-0000-0000-0000-000000000001"
-    decoded_at, decoded_id = _decode_cursor(_encode_cursor(created_at, row_id))
+    decoded_at, decoded_id = decode_cursor(encode_cursor(created_at, row_id))
     assert decoded_at == "2026-06-07T12:30:00+00:00"
     assert decoded_id == row_id
 
@@ -89,10 +88,9 @@ def test_cursor_round_trip_preserves_values():
         ("invalid_uuid", base64.urlsafe_b64encode(json.dumps({"c": "2026-06-07T12:30:00Z", "i": "not-a-uuid"}).encode()).decode()),
     ],
 )
-def test_decode_malformed_cursor_returns_400(label, bad_cursor):
-    with pytest.raises(HTTPException) as exc_info:
-        _decode_cursor(bad_cursor)
-    assert exc_info.value.status_code == 400
+def test_decode_malformed_cursor_is_refused(label, bad_cursor):
+    with pytest.raises(InvalidCursorError):
+        decode_cursor(bad_cursor)
 
 
 def _sample_row(**overrides):

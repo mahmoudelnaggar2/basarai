@@ -1,17 +1,41 @@
 from contextlib import asynccontextmanager
+from uuid import uuid4
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from uuid import uuid4
 
 from app.config import settings
+from app.mcp.endpoint import McpEndpoint
 from app.routers import admin, brands, generations, health, keys, kit, me
+from app.services import background
+
+# Shorter than the 10 seconds Docker gives a container to stop.
+SHUTDOWN_GRACE_SECONDS = 5
+
+# Without MCP_SERVER_URL, /mcp doesn't exist and the web app runs as usual.
+mcp_endpoint = (
+    McpEndpoint(
+        server_url=settings.MCP_SERVER_URL,
+        clerk_secret_key=settings.CLERK_SECRET_KEY.get_secret_value(),
+        clerk_issuer=settings.CLERK_ISSUER,
+    )
+    if settings.MCP_SERVER_URL
+    else None
+)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
+    try:
+        if mcp_endpoint is None:
+            yield
+        else:
+            async with mcp_endpoint.run():
+                yield
+    finally:
+        await background.finish_or_stop(SHUTDOWN_GRACE_SECONDS)
 
 
 app = FastAPI(
@@ -36,6 +60,8 @@ app.include_router(brands.router)
 app.include_router(keys.router)
 app.include_router(kit.router)
 app.include_router(generations.router)
+if mcp_endpoint is not None:
+    app.router.routes.extend(mcp_endpoint.routes())
 
 
 @app.exception_handler(HTTPException)

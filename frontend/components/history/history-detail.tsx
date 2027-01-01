@@ -6,6 +6,7 @@ import { ArrowLeft } from 'lucide-react'
 import { PLATFORM_PRESETS } from '@/lib/presets'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
+import { AgentBadge } from './agent-badge'
 import { HistoryDownloadButton } from './history-download-button'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
 import { Badge } from '@/components/ui/badge'
@@ -89,6 +90,7 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
           >
             {detail.status}
           </Badge>
+          {detail.origin === 'agent' && <AgentBadge />}
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
