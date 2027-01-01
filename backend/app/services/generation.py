@@ -17,7 +17,9 @@ from app.config import settings
 from app.core.supabase import get_service_client
 from app.core.vault import read_secret
 from app.models.generation import GenerateRequest, LogoModeEnum, ProviderEnum
+from app.services.brands import get_owned_brand
 from app.services.error_mapping import classify_provider_error
+from app.services.errors import ServiceError
 from app.services.postprocess import resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
@@ -40,20 +42,8 @@ logger = logging.getLogger(__name__)
 PROVIDER_TIMEOUT_SECONDS = 120.0
 
 
-class GenerationError(Exception):
-    """A Generation that was refused or failed. The message is safe to show the User."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-
-
-class BrandNotFoundError(GenerationError):
-    """The Brand doesn't exist, or belongs to another User."""
-
-    def __init__(self):
-        super().__init__("BRAND_NOT_FOUND", "Brand not found")
+class GenerationError(ServiceError):
+    """A Generation that was refused or failed."""
 
 
 class GenerationRefusedError(GenerationError):
@@ -83,21 +73,6 @@ class PreparedGeneration:
     @property
     def brand_has_logo(self) -> bool:
         return bool(self.brand.get("logo_path"))
-
-
-def get_owned_brand(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise BrandNotFoundError
-    return result.data
 
 
 def prepare_generation(

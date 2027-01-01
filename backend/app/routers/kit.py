@@ -1,36 +1,15 @@
 from datetime import datetime, timezone
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from app.core.auth import User, get_current_user
 from app.core.supabase import get_service_client
 from app.models.kit import KitAnswers, UpsertKitRequest, KitResponse, KitStatusEnum
+from app.routers.errors import get_brand_or_404 as _get_brand_or_404
 from app.services.kit_summary import derive_status, derive_summary
 
 router = APIRouter(prefix="/brands/{brand_id}/kit", tags=["brand-kit"])
-
-
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={"error": {"code": code, "message": message, "request_id": str(uuid4())}},
-    )
-
-
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
-    return result.data
 
 
 def _empty_answers() -> KitAnswers:

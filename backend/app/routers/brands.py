@@ -1,11 +1,9 @@
 import io
 import logging
-from urllib.parse import urlencode
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, UploadFile, status
 from PIL import Image
-from postgrest.exceptions import APIError
 
 from app.config import settings
 from app.core.auth import User, get_current_user
@@ -19,132 +17,36 @@ from app.models.brand import (
     LogoUploadResponse,
     UpdateBrandRequest,
 )
+from app.routers.errors import error_response as _error_response
+from app.routers.errors import get_brand_or_404 as _get_brand_or_404
+from app.services import brands
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/brands", tags=["brands"])
 
 
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={"error": {"code": code, "message": message, "request_id": str(uuid4())}},
-    )
-
-
-def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("id", str(brand_id))
-        .eq("owner_user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
-    return result.data
-
-
-def _build_logo_url(logo_path: str | None, updated_at: str | None = None) -> str | None:
-    if logo_path is None:
-        return None
-    logo_url = f"{settings.SUPABASE_URL}/storage/v1/object/public/{settings.STORAGE_BUCKET}/{logo_path}"
-    if updated_at:
-        return f"{logo_url}?{urlencode({'v': updated_at})}"
-    return logo_url
-
-
-def _get_kit_status(brand_id: str) -> str:
-    client = get_service_client()
-    result = (
-        client.table("brand_kits")
-        .select("status")
-        .eq("brand_id", brand_id)
-        .maybe_single()
-        .execute()
-    )
-    if result is None or result.data is None:
-        return "not_started"
-    return result.data["status"]
-
-
-def _brand_response(row: dict, kit_status: str) -> BrandResponse:
-    return BrandResponse(
-        id=row["id"],
-        name=row["name"],
-        logo_url=_build_logo_url(row.get("logo_path"), row.get("updated_at")),
-        kit_status=kit_status,
-        created_at=row["created_at"],
-        updated_at=row["updated_at"],
-    )
-
-
 @router.post("", response_model=BrandResponse, status_code=status.HTTP_201_CREATED)
 async def create_brand(
     body: CreateBrandRequest, current_user: User = Depends(get_current_user)
 ):
-    client = get_service_client()
-    name = body.name.strip()
     try:
-        result = (
-            client.table("brands")
-            .insert({"owner_user_id": current_user.id, "name": name})
-            .execute()
-        )
-    except APIError as e:
-        if "uq_brands_owner_name_ci" in str(e) or "duplicate key" in str(e):
-            raise _error_response(
-                409, "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
-            ) from e
-        raise
-    row = result.data[0]
-    kit_status = _get_kit_status(row["id"])
-    return _brand_response(row, kit_status)
+        return brands.create_brand(current_user.id, body.name)
+    except brands.DuplicateBrandNameError as exc:
+        raise _error_response(409, exc.code, exc.message) from exc
 
 
 @router.get("", response_model=list[BrandListItem])
 async def list_brands(current_user: User = Depends(get_current_user)):
-    client = get_service_client()
-    result = (
-        client.table("brands")
-        .select("*")
-        .eq("owner_user_id", current_user.id)
-        .order("created_at", desc=True)
-        .execute()
-    )
-    brand_ids = [row["id"] for row in result.data or []]
-    kit_statuses: dict[str, str] = {}
-    if brand_ids:
-        kit_result = (
-            client.table("brand_kits")
-            .select("brand_id, status")
-            .in_("brand_id", brand_ids)
-            .execute()
-        )
-        kit_statuses = {k["brand_id"]: k["status"] for k in kit_result.data or []}
-
-    items = []
-    for row in result.data or []:
-        kit_status = kit_statuses.get(row["id"], "not_started")
-        items.append(
-            BrandListItem(
-                id=row["id"],
-                name=row["name"],
-                logo_url=_build_logo_url(row.get("logo_path"), row.get("updated_at")),
-                kit_status=kit_status,
-                created_at=row["created_at"],
-            )
-        )
-    return items
+    return brands.list_brands(current_user.id)
 
 
 @router.get("/{brand_id}", response_model=BrandResponse)
 async def get_brand(brand_id: UUID, current_user: User = Depends(get_current_user)):
-    brand = _get_brand_or_404(brand_id, current_user.id)
-    kit_status = _get_kit_status(brand["id"])
-    return _brand_response(brand, kit_status)
+    try:
+        return brands.get_brand(brand_id, current_user.id)
+    except brands.BrandNotFoundError as exc:
+        raise _error_response(404, exc.code, exc.message) from exc
 
 
 @router.patch("/{brand_id}", response_model=BrandResponse)
@@ -153,28 +55,12 @@ async def update_brand(
     body: UpdateBrandRequest,
     current_user: User = Depends(get_current_user),
 ):
-    brand = _get_brand_or_404(brand_id, current_user.id)
-    name = body.name.strip()
-    if name == brand["name"]:
-        kit_status = _get_kit_status(brand["id"])
-        return _brand_response(brand, kit_status)
-    client = get_service_client()
     try:
-        result = (
-            client.table("brands")
-            .update({"name": name})
-            .eq("id", str(brand_id))
-            .execute()
-        )
-    except APIError as e:
-        if "uq_brands_owner_name_ci" in str(e) or "duplicate key" in str(e):
-            raise _error_response(
-                409, "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
-            ) from e
-        raise
-    row = result.data[0]
-    kit_status = _get_kit_status(row["id"])
-    return _brand_response(row, kit_status)
+        return brands.rename_brand(brand_id, current_user.id, body.name)
+    except brands.BrandNotFoundError as exc:
+        raise _error_response(404, exc.code, exc.message) from exc
+    except brands.DuplicateBrandNameError as exc:
+        raise _error_response(409, exc.code, exc.message) from exc
 
 
 @router.delete("/{brand_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -297,7 +183,7 @@ async def upload_logo(
 
     updated_row = update_result.data[0]
     return LogoUploadResponse(
-        logo_url=_build_logo_url(storage_path, updated_row.get("updated_at"))
+        logo_url=brands.build_logo_url(storage_path, updated_row.get("updated_at"))
     )
 
 
